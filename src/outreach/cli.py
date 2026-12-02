@@ -8,9 +8,9 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from outreach.assemble import assemble_leads
-from outreach.calendar import in_send_window, today_in
-from outreach.columns import (
+from outreach.pipeline.assemble import assemble_leads
+from outreach.core.calendar import in_send_window, today_in
+from outreach.core.columns import (
     ASSEMBLE_COLUMNS,
     COLUMNS,
     FIND_COLUMNS,
@@ -18,13 +18,13 @@ from outreach.columns import (
     VERIFY_COLUMNS,
     missing_headers,
 )
-from outreach.config import ConfigError, load_settings
-from outreach.models import SheetData
-from outreach.plan import plan_sends
-from outreach.sheets import GoogleSheetRepository
-from outreach.state import SendState, sent_today_by_mailbox
-from outreach.verify import default_resolver, load_disposable_domains, verify_leads
-from outreach.worker import run_sends
+from outreach.core.config import ConfigError, load_settings
+from outreach.core.models import SheetData
+from outreach.send.plan import plan_sends
+from outreach.sheet.repository import GoogleSheetRepository
+from outreach.send.state import SendState, sent_today_by_mailbox
+from outreach.pipeline.verify import default_resolver, load_disposable_domains, verify_leads
+from outreach.send.worker import run_sends
 
 WAITING = (
     'Outreach Tracker has no "Lead ID" header yet, so there is nothing to do.\n'
@@ -60,8 +60,15 @@ def main(argv: list[str] | None = None) -> int:
     _send_flags(send)
     run = sub.add_parser("run", help="Verify, assemble, then send. Dry-run unless --confirm is set")
     _send_flags(run)
+    ui = sub.add_parser("ui", help="Open the local ops web UI")
+    ui.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
+    ui.add_argument("--port", type=int, default=8765, help="Bind port (default 8765)")
+    ui.add_argument("--reload", action="store_true", help="Auto-reload on code changes")
 
     args = parser.parse_args(argv)
+    if args.command == "ui":
+        return _ui(args)
+
     try:
         settings = load_settings()
     except ConfigError as exc:
@@ -110,6 +117,23 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _ui(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+    except ImportError:
+        print('Install the API extras first: pip install -e ".[web]"')
+        return 2
+    print(f"Outreach API on http://{args.host}:{args.port}")
+    print("Start the Next.js UI in another terminal: cd web && npm run dev")
+    uvicorn.run(
+        "outreach.web.app:app",
+        host=args.host,
+        port=args.port,
+        reload=bool(args.reload),
+    )
+    return 0
+
+
 def _send_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--confirm", action="store_true", help="Actually send. Without this, print the plan only")
     parser.add_argument("--once", action="store_true", help="Send at most one email")
@@ -121,8 +145,8 @@ def _send_flags(parser: argparse.ArgumentParser) -> None:
 def _find(data: SheetData, repo, settings, args) -> int:
     if not _guard(data, FIND_COLUMNS):
         return 0
-    from outreach.brave_search import find_prospects
-    from outreach.discover import next_lead_id, seen_from_leads
+    from outreach.discover.brave_search import find_prospects
+    from outreach.discover.prospects import next_lead_id, seen_from_leads
 
     seen = seen_from_leads(data.leads)
     for prior in settings.prior_spreadsheet_ids:
@@ -226,7 +250,7 @@ def _assemble(data: SheetData, repo, settings=None, force: bool = False) -> int:
 def _check(data: SheetData, repo, settings) -> int:
     if not _guard(data, ASSEMBLE_COLUMNS):
         return 0
-    from outreach.qa import apply_qa_result, check_lead_copy
+    from outreach.pipeline.qa import apply_qa_result, check_lead_copy
 
     passed = []
     failed = []
@@ -253,7 +277,7 @@ def _sync_db(data: SheetData, settings) -> int:
     if not data.ready:
         print(WAITING)
         return 0
-    from outreach.db import sync_leads
+    from outreach.sheet.db import sync_leads
 
     try:
         summary = sync_leads(settings, data.leads)
@@ -265,7 +289,7 @@ def _sync_db(data: SheetData, settings) -> int:
 
 
 def _maybe_sync(settings, leads) -> None:
-    from outreach.db import maybe_sync_leads
+    from outreach.sheet.db import maybe_sync_leads
 
     try:
         summary = maybe_sync_leads(settings, leads)
@@ -312,7 +336,7 @@ def _send(data: SheetData, repo, settings, args) -> int:
                 print(f"  {item}")
             return 2
     max_sends = 1 if args.once else args.max_sends
-    from outreach.mailer import SmtpMailer
+    from outreach.send.mailer import SmtpMailer
 
     summary = run_sends(
         data.leads,

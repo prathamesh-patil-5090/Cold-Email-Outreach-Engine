@@ -1,4 +1,4 @@
-from outreach.sheets import column_letter
+from outreach.sheet.repository import column_letter
 
 
 def test_column_letters():

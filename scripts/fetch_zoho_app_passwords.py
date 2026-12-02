@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from outreach.config import load_settings  # noqa: E402
+from outreach.core.config import load_settings  # noqa: E402
 
 APP_LABEL = "outreach-engine-smtp"
 PASSWORD_RE = re.compile(r"\b([A-Za-z0-9]{4}\s+[A-Za-z0-9]{4}\s+[A-Za-z0-9]{4})\b")

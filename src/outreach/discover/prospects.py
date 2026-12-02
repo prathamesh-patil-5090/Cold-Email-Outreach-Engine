@@ -11,8 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from outreach.models import Lead
-from outreach.qa import check_research
+from outreach.core.models import Lead
+from outreach.pipeline.qa import check_research
 
 QUERIES: tuple[str, ...] = (
     "Pune Chakan MIDC manufacturer official website contact email director -indiamart",

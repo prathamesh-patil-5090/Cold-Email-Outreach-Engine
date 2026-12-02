@@ -10,8 +10,8 @@ import os
 import urllib.parse
 from pathlib import Path
 
-from outreach.config import ConfigError
-from outreach.discover import (
+from outreach.core.config import ConfigError
+from outreach.discover.prospects import (
     QUERIES,
     EMAIL_RE,
     CapturedPage,

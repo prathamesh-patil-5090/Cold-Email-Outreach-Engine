@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from outreach.columns import COLUMNS, DAY0_STATUSES
-from outreach.models import Lead
-from outreach.qa import NEEDS_REVIEW, apply_qa_result, check_research, check_sequence
-from outreach.templates import render_sequence
+from outreach.core.columns import COLUMNS, DAY0_STATUSES
+from outreach.core.models import Lead
+from outreach.pipeline.qa import NEEDS_REVIEW, apply_qa_result, check_research, check_sequence
+from outreach.pipeline.templates import render_sequence
 
 RESEARCH_FIELDS = ("trigger", "handoff", "topic", "company", "first_name")
 FORCEABLE = DAY0_STATUSES | {NEEDS_REVIEW.casefold(), ""}

@@ -21,6 +21,11 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.3.0"]
 zoho = ["playwright>=1.48.0"]
+web = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.32.0",
+  "pydantic>=2.9.0",
+]
 
 [project.scripts]
 outreach = "outreach.cli:main"

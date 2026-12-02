@@ -1,5 +1,5 @@
-from outreach.config import load_settings
-from outreach.db import _lead_payload
+from outreach.core.config import load_settings
+from outreach.sheet.db import _lead_payload
 from tests.test_sheet_grid import lead
 
 

@@ -100,7 +100,29 @@ outreach send            # dry-run of today's queue
 outreach send --confirm  # send during the window, then wait out the per-mailbox jitter
 outreach run             # verify, assemble, check, then print the send plan
 outreach run --confirm   # verify, assemble, check, and send
+outreach ui              # JSON API for the Next.js ops UI (default :8765)
 ```
+
+### Local ops UI (Next.js + API)
+
+Terminal 1 — API:
+
+```bash
+pip install -e ".[web]"
+outreach ui
+```
+
+Terminal 2 — frontend:
+
+```bash
+cd web
+cp .env.local.example .env.local
+npm install
+npm run dev
+# open http://127.0.0.1:3000
+```
+
+Optional: set `UI_PASSWORD` in the repo `.env` so the API requires a Bearer token (the Next.js login page stores it in sessionStorage). The UI calls the same verify / assemble / check / sync-db / send paths as the CLI. Send stays dry-run until you confirm.
 
 `outreach find` opens Brave, searches Maharashtra, Gujarat, and Bengaluru manufacturers, and drops anyone already on this tracker or the earlier Client Leads sheet. It reads the company's contact, about, team, and brochure pages first. A personal address printed on that site wins. A shared inbox printed under a named person is next. A personal address that shows up only on a directory is noted and not used. The finder never invents a `firstname@domain` address. `--write` appends the rows. Subject and the four emails stay blank.
 

@@ -9,10 +9,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from outreach.columns import DAY0_STATUSES
-from outreach.models import Lead
-from outreach.templates import Sequence, looks_like_mail_merge_risk
-from outreach.verify import _append
+from outreach.core.columns import DAY0_STATUSES
+from outreach.core.models import Lead
+from outreach.pipeline.templates import Sequence, looks_like_mail_merge_risk
+from outreach.pipeline.verify import _append
 
 QA_PASS = "Copy QA: PASS"
 QA_FAIL = "Copy QA: FAIL"

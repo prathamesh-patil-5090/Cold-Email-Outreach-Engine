@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 
-from outreach.columns import HEADER_TO_KEY
-from outreach.config import ConfigError, Settings
-from outreach.models import Lead, SheetData, parse_grid
+from outreach.core.columns import HEADER_TO_KEY
+from outreach.core.config import ConfigError, Settings
+from outreach.core.models import Lead, SheetData, parse_grid
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 

@@ -3,14 +3,14 @@ from zoneinfo import ZoneInfo
 
 import smtplib
 
-from outreach.columns import VALID_MARK
-from outreach.config import RampPhase, load_settings
-from outreach.mailer import rfc_message_id
-from outreach.plan import plan_sends
-from outreach.qa import QA_PASS
-from outreach.state import SendRecord, SendState
-from outreach.templates import render_sequence
-from outreach.worker import apply_send, run_sends
+from outreach.core.columns import VALID_MARK
+from outreach.core.config import RampPhase, load_settings
+from outreach.send.mailer import rfc_message_id
+from outreach.send.plan import plan_sends
+from outreach.pipeline.qa import QA_PASS
+from outreach.send.state import SendRecord, SendState
+from outreach.pipeline.templates import render_sequence
+from outreach.send.worker import apply_send, run_sends
 
 from tests.test_sheet_grid import lead
 

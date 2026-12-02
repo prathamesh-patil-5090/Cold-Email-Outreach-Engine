@@ -10,12 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
-from outreach.calendar import add_business_days
-from outreach.columns import DAY0_STATUSES, STOP_PREFIXES, VALID_MARK
-from outreach.config import RampPhase
-from outreach.models import Lead
-from outreach.qa import QA_FAIL, QA_PASS, NEEDS_REVIEW, check_lead_copy
-from outreach.templates import followup_subject, looks_like_mail_merge_risk
+from outreach.core.calendar import add_business_days
+from outreach.core.columns import DAY0_STATUSES, STOP_PREFIXES, VALID_MARK
+from outreach.core.config import RampPhase
+from outreach.core.models import Lead
+from outreach.pipeline.qa import QA_FAIL, QA_PASS, NEEDS_REVIEW, check_lead_copy
+from outreach.pipeline.templates import followup_subject, looks_like_mail_merge_risk
 
 # After this status, send this touch, then wait this many business days.
 FOLLOWUPS: tuple[tuple[str, str, int], ...] = (

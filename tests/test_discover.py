@@ -1,4 +1,4 @@
-from outreach.discover import (
+from outreach.discover.prospects import (
     CapturedPage,
     Seen,
     company_key,
@@ -7,7 +7,7 @@ from outreach.discover import (
     next_lead_id,
     seen_from_leads,
 )
-from outreach.qa import check_research
+from outreach.pipeline.qa import check_research
 from tests.test_sheet_grid import lead
 
 

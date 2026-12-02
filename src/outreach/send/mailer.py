@@ -7,7 +7,7 @@ import uuid
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate
 
-from outreach.config import Mailbox, Settings
+from outreach.core.config import Mailbox, Settings
 
 
 def new_message_id(domain: str) -> str:

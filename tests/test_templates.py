@@ -1,5 +1,5 @@
-from outreach.qa import check_research, check_sequence
-from outreach.templates import DAY0_STRUCTURES, SUBJECT_VARIANTS, followup_subject, render_sequence
+from outreach.pipeline.qa import check_research, check_sequence
+from outreach.pipeline.templates import DAY0_STRUCTURES, SUBJECT_VARIANTS, followup_subject, render_sequence
 
 COMPANY = "Prime Dental Products Pvt. Ltd."
 TRIGGER = "in-house production of 70+ dental formulations for 500+ dealers"

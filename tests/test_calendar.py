@@ -1,9 +1,9 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from outreach.calendar import add_business_days, in_send_window
-from outreach.config import load_settings
-from outreach.plan import next_action_after
+from outreach.core.calendar import add_business_days, in_send_window
+from outreach.core.config import load_settings
+from outreach.send.plan import next_action_after
 
 
 def test_followup_gaps_match_the_live_tracker():

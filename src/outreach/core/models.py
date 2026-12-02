@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from outreach.columns import COLUMNS, HEADER_TO_KEY
+from outreach.core.columns import COLUMNS, HEADER_TO_KEY
 
 
 def _cell(value: object) -> str:

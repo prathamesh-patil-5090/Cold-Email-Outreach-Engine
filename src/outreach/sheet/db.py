@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Iterable
 
-from outreach.config import ConfigError, Settings
-from outreach.models import Lead
-from outreach.state import SendRecord
+from outreach.core.config import ConfigError, Settings
+from outreach.core.models import Lead
+from outreach.send.state import SendRecord
 
 FIELD_MAP = (
     ("research_status", "research_status"),

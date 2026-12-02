@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from outreach.calendar import in_send_window
-from outreach.config import Settings
-from outreach.mailer import SmtpMailer, build_message, new_message_id
-from outreach.models import Lead
-from outreach.plan import Plan, next_action_after
-from outreach.state import SendRecord, SendState
-from outreach.verify import _append
+from outreach.core.calendar import in_send_window
+from outreach.core.config import Settings
+from outreach.send.mailer import SmtpMailer, build_message, new_message_id
+from outreach.core.models import Lead
+from outreach.send.plan import Plan, next_action_after
+from outreach.send.state import SendRecord, SendState
+from outreach.pipeline.verify import _append
 
 STATUS_AFTER = {
     "day0": "Sent - Day 0",
@@ -193,7 +193,7 @@ def run_sends(
         state.save()
         apply_send(lead, record)
         try:
-            from outreach.db import sync_send_record
+            from outreach.sheet.db import sync_send_record
 
             sync_send_record(settings, record)
         except Exception:
@@ -209,7 +209,7 @@ def run_sends(
         state.upsert(record)
         state.save()
         try:
-            from outreach.db import sync_send_record
+            from outreach.sheet.db import sync_send_record
 
             sync_send_record(settings, record)
         except Exception:

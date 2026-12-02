@@ -1,7 +1,7 @@
-from outreach.assemble import assemble_leads
-from outreach.columns import VALID_MARK
-from outreach.verify import apply_verification, check_email, load_disposable_domains, verify_leads
-from outreach.verify import VerificationResult
+from outreach.pipeline.assemble import assemble_leads
+from outreach.core.columns import VALID_MARK
+from outreach.pipeline.verify import apply_verification, check_email, load_disposable_domains, verify_leads
+from outreach.pipeline.verify import VerificationResult
 
 from tests.test_sheet_grid import lead
 
@@ -125,6 +125,6 @@ def test_assemble_rejects_buzzword_research():
 
 
 def load_settings_root():
-    from outreach.config import project_root
+    from outreach.core.config import project_root
 
     return project_root() / "config" / "disposable_domains.txt"

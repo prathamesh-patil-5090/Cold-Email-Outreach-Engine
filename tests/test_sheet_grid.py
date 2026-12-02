@@ -1,5 +1,5 @@
-from outreach.columns import COLUMN_KEYS
-from outreach.models import Lead, parse_grid
+from outreach.core.columns import COLUMN_KEYS
+from outreach.core.models import Lead, parse_grid
 
 
 def lead(row=7, **fields) -> Lead:

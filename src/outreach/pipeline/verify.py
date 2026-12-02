@@ -12,8 +12,8 @@ from pathlib import Path
 
 from email_validator import EmailNotValidError, caching_resolver, validate_email
 
-from outreach.columns import DAY0_STATUSES, INVALID_MARK, VALID_MARK
-from outreach.models import Lead
+from outreach.core.columns import DAY0_STATUSES, INVALID_MARK, VALID_MARK
+from outreach.core.models import Lead
 
 GENERIC_LOCALS = {
     "accounts",
