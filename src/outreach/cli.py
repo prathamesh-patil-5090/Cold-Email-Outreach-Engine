@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="outreach", description="Outreach Tracker verify, assemble, and send.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    ui = sub.add_parser("ui", help="Start the JSON bridge on 127.0.0.1:8765 for the Next.js UI")
+    ui.add_argument("--port", type=int, default=8765)
     sub.add_parser("status", help="Show whether the sheet is ready and how many leads are queued")
     sub.add_parser("prompt", help="Print the 5-lead Grok discovery prompt")
     find = sub.add_parser(
@@ -72,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         today = today_in(ZoneInfo(settings.timezone))
         text = (settings.root / "prompts" / "grok_discovery.txt").read_text()
         print(text.replace("{{today}}", f"{today.strftime('%b')} {today.day}, {today.year}"))
+        return 0
+    if args.command == "ui":
+        from outreach.ui import serve
+
+        serve(port=args.port)
         return 0
 
     try:

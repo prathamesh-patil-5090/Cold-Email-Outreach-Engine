@@ -1,0 +1,590 @@
+"""JSON bridge for the local Next.js UI.
+
+Binds to 127.0.0.1:8765. The Google Sheet stays the source of truth.
+Live writes go only to the configured test spreadsheet. The live Client
+Leads sheet is readable for inspection and dedupe.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
+
+from outreach.assemble import assemble_leads
+from outreach.calendar import in_send_window, today_in
+from outreach.columns import COLUMNS, missing_headers
+from outreach.config import ConfigError, load_settings
+from outreach.discover import company_key, host_of, next_lead_id, seen_from_leads
+from outreach.models import Lead, SheetData
+from outreach.plan import plan_sends
+from outreach.qa import NEEDS_REVIEW, check_research
+from outreach.sheets import GoogleSheetRepository
+from outreach.state import SendState, sent_today_by_mailbox
+from outreach.verify import default_resolver, load_disposable_domains, verify_leads
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+TEST_SHEET_ID = "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc"
+LIVE_SHEET_ID = "10bG1KRHdNJBlngmKfxe71thZ5IkMk2wUvJBbhxXV_K8"
+REPLY_TO = "prathamesh@pratz.is-a.dev"
+
+_LOCK = threading.Lock()
+
+
+def serve(port: int = DEFAULT_PORT) -> None:
+    server = ThreadingHTTPServer((HOST, port), Handler)
+    print(f"Outreach bridge on http://{HOST}:{port}")
+    server.serve_forever()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args) -> None:
+        return
+
+    def do_OPTIONS(self) -> None:
+        self._send(204, b"", "text/plain")
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        try:
+            if parsed.path == "/api/today":
+                self._json(today_payload())
+                return
+            if parsed.path == "/api/leads":
+                sheet = (parse_qs(parsed.query).get("sheet") or ["test"])[0]
+                self._json(leads_payload(sheet))
+                return
+            if parsed.path == "/api/dedupe":
+                query = parse_qs(parsed.query)
+                self._json(
+                    dedupe_payload(
+                        company=(query.get("company") or [""])[0],
+                        email=(query.get("email") or [""])[0],
+                        website=(query.get("website") or [""])[0],
+                    )
+                )
+                return
+            self._json({"error": "Unknown path"}, status=404)
+        except ConfigError as exc:
+            self._json({"error": str(exc)}, status=400)
+        except Exception as exc:
+            self._json({"error": str(exc)}, status=500)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        body = self._body()
+        if not _LOCK.acquire(blocking=False):
+            self._json({"error": "Another job is already running."}, status=409)
+            return
+        try:
+            if parsed.path == "/api/jobs/verify":
+                self._json(run_verify(body))
+                return
+            if parsed.path == "/api/jobs/assemble":
+                self._json(run_assemble(body))
+                return
+            if parsed.path == "/api/jobs/find":
+                self._json(run_find(body))
+                return
+            if parsed.path == "/api/jobs/review":
+                self._json(run_review(body))
+                return
+            if parsed.path == "/api/send":
+                self._json(run_send(body))
+                return
+            if parsed.path == "/api/leads/delete":
+                self._json(run_delete(body))
+                return
+            self._json({"error": "Unknown path"}, status=404)
+        except ConfigError as exc:
+            self._json({"error": str(exc)}, status=400)
+        except Exception as exc:
+            self._json({"error": str(exc)}, status=500)
+        finally:
+            _LOCK.release()
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8")
+        if not raw.strip():
+            return {}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+
+    def _json(self, payload: dict, status: int = 200) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self._send(status, raw, "application/json")
+
+    def _send(self, status: int, raw: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:3000")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.end_headers()
+        if raw:
+            self.wfile.write(raw)
+
+
+def today_payload() -> dict:
+    settings = load_settings()
+    repo = GoogleSheetRepository(settings)
+    data = repo.load()
+    zone = ZoneInfo(settings.timezone)
+    now = datetime.now(zone)
+    window = in_send_window(now, settings.business_hours.start, settings.business_hours.end)
+    phase = settings.phase_for(now.date())
+    state = SendState.load(settings.root / "data" / "send_state.json")
+    sent_today = sent_today_by_mailbox(data.leads, state, now.date().isoformat())
+    sent_hour = _sent_this_hour(state, now)
+    missing = list(COLUMNS.values()) if not data.ready else list(data.absent)
+    eligible = 0
+    skips = []
+    plan_rows = []
+    if data.ready and not missing_headers(data.present, tuple(COLUMNS)):
+        plan = plan_sends(
+            data.leads,
+            today=now.date(),
+            mailboxes=[box.email for box in settings.mailboxes],
+            sent_today=sent_today,
+            phase=phase,
+            reply_to=settings.reply_to,
+        )
+        eligible = len(plan.sends)
+        plan_rows = [
+            {
+                "leadId": job.lead_id,
+                "touch": job.touch,
+                "mailbox": job.mailbox,
+                "toEmail": job.to_email,
+            }
+            for job in plan.sends
+        ]
+        skips = [{"leadId": skip.lead_id, "reason": skip.reason} for skip in plan.skips]
+    mailboxes = []
+    for box in settings.mailboxes:
+        key = box.email.casefold()
+        today_count = sent_today.get(key, 0)
+        hour_count = sent_hour.get(key, 0)
+        remaining = max(0, phase.daily_per_mailbox - today_count)
+        mailboxes.append(
+            {
+                "email": box.email,
+                "org": box.domain,
+                "weekTier": phase.name,
+                "dailyCap": phase.daily_per_mailbox,
+                "hourlyCap": phase.hourly_per_mailbox,
+                "sentToday": today_count,
+                "sentThisHour": hour_count,
+                "remainingCap": remaining,
+                "atDailyCap": today_count >= phase.daily_per_mailbox,
+                "atHourlyCap": hour_count >= phase.hourly_per_mailbox,
+                "passwordSet": bool(os.environ.get(box.password_env, "").strip()),
+            }
+        )
+    return {
+        "inWindow": window,
+        "istTime": now.isoformat(timespec="seconds"),
+        "nextSlot": _next_slot(now, settings),
+        "replyTo": settings.reply_to or REPLY_TO,
+        "sheetId": settings.spreadsheet_id,
+        "sheetLabel": _sheet_label(settings.spreadsheet_id),
+        "phase": phase.name,
+        "mailboxes": mailboxes,
+        "eligibleSendCount": eligible,
+        "plan": plan_rows,
+        "skips": skips,
+        "missingHeaders": missing,
+        "leadCount": len(data.leads),
+    }
+
+
+def leads_payload(sheet: str) -> dict:
+    settings = load_settings()
+    repo = GoogleSheetRepository(settings)
+    sheet_id = _sheet_id(settings, sheet)
+    data = repo.load() if sheet_id == settings.spreadsheet_id else repo.load_spreadsheet(sheet_id)
+    headers = [COLUMNS[key] for key in COLUMNS if key in data.present] if data.ready else []
+    missing = list(COLUMNS.values()) if not data.ready else list(data.absent)
+    return {
+        "sheetId": sheet_id,
+        "sheet": "live" if sheet_id == LIVE_SHEET_ID else "test",
+        "tab": settings.worksheet,
+        "readOnly": sheet_id != settings.spreadsheet_id,
+        "headers": headers or list(COLUMNS.values()),
+        "missingHeaders": missing,
+        "rows": [_lead_row(lead) for lead in data.leads],
+    }
+
+
+def dedupe_payload(*, company: str, email: str, website: str) -> dict:
+    settings = load_settings()
+    repo = GoogleSheetRepository(settings)
+    test = repo.load()
+    live_id = settings.prior_spreadsheet_ids[0] if settings.prior_spreadsheet_ids else LIVE_SHEET_ID
+    live = repo.load_spreadsheet(live_id)
+    matches = []
+    for source, data in (("test", test), ("live", live)):
+        seen = seen_from_leads(data.leads)
+        hit = _match_reason(seen, company, email, website)
+        if not hit:
+            continue
+        for lead in data.leads:
+            if _lead_matches(lead, company, email, website):
+                matches.append(
+                    {
+                        "source": source,
+                        "leadId": lead.lead_id,
+                        "company": lead.text("company"),
+                        "email": lead.text("email"),
+                        "reason": hit,
+                        "status": "Skipped (Existing Tracker)",
+                    }
+                )
+    return {"matches": matches, "duplicate": bool(matches)}
+
+
+def run_verify(body: dict) -> dict:
+    settings, repo, data = _writable()
+    _require_headers(data)
+    wanted = _id_set(body)
+    notes = []
+    skipped = 0
+    before = {lead.lead_id: lead.text("notes") for lead in data.leads}
+    targets = []
+    for lead in data.leads:
+        if wanted and lead.lead_id not in wanted:
+            continue
+        targets.append(lead)
+    summary = verify_leads(
+        targets if wanted else data.leads,
+        disposable=load_disposable_domains(settings.root / "config" / "disposable_domains.txt"),
+        resolver=default_resolver(),
+    )
+    updated = 0
+    for lead in data.leads:
+        if lead.dirty:
+            repo.save(lead)
+            updated += 1
+        elif wanted and lead.lead_id in wanted and lead.text("notes") == before.get(lead.lead_id):
+            skipped += 1
+    notes.append(f"Checked {len(summary.checked)}. Valid {len(summary.valid)}. Invalid {len(summary.invalid)}.")
+    notes.extend(f"{lead_id}: {detail}" for lead_id, detail in summary.retryable)
+    return {"ok": True, "updatedCount": updated, "skippedCount": skipped, "notes": notes}
+
+
+def run_assemble(body: dict) -> dict:
+    settings, repo, data = _writable()
+    _require_headers(data)
+    force = bool(body.get("force"))
+    wanted = _id_set(body)
+    leads = [lead for lead in data.leads if not wanted or lead.lead_id in wanted]
+    if force:
+        blocked = [
+            lead.lead_id
+            for lead in leads
+            if lead.status_key.startswith(("sent", "replied", "closed"))
+        ]
+        if blocked:
+            raise ConfigError("Force rewrite is disabled on sent, replied, or closed rows: " + ", ".join(blocked))
+    summary = assemble_leads(leads, force=force)
+    updated = 0
+    for lead in data.leads:
+        if lead.dirty:
+            repo.save(lead)
+            updated += 1
+    notes = [f"Assembled {len(summary.assembled)}.", f"Already had copy: {len(summary.already)}."]
+    notes.extend(f"{lead_id}: {reason}" for lead_id, reason in summary.rejected)
+    notes.extend(f"{lead_id}: {reason}" for lead_id, reason in summary.waiting)
+    return {
+        "ok": True,
+        "updatedCount": updated,
+        "skippedCount": len(summary.already) + len(summary.waiting),
+        "notes": notes,
+    }
+
+
+def run_find(body: dict) -> dict:
+    settings, repo, data = _writable()
+    _require_headers(data)
+    company = str(body.get("company") or "").strip()
+    first_name = str(body.get("firstName") or "").strip()
+    email = str(body.get("email") or "").strip()
+    website = str(body.get("website") or "").strip()
+    trigger = str(body.get("trigger") or "").strip()
+    handoff = str(body.get("handoff") or "").strip()
+    topic = str(body.get("topic") or "").strip()
+    industry = str(body.get("industry") or "Manufacturers").strip()
+    notes = str(body.get("notes") or "").strip()
+    source_tier = str(body.get("sourceTier") or "")
+    override = bool(body.get("overrideDirectory"))
+    if source_tier == "directory_flagged" and not override:
+        raise ConfigError("Directory-only emails are flagged and not written unless you override.")
+    qa = check_research(company=company, first_name=first_name, trigger=trigger, handoff=handoff, topic=topic)
+    if not qa.ok:
+        raise ConfigError(qa.summary)
+    if "@" not in email:
+        raise ConfigError("Contact email is missing.")
+    dupes = dedupe_payload(company=company, email=email, website=website)
+    if dupes["duplicate"]:
+        return {
+            "ok": False,
+            "updatedCount": 0,
+            "skippedCount": 1,
+            "notes": ["Skipped (Existing Tracker)"],
+            "matches": dupes["matches"],
+        }
+    lead_id = next_lead_id(data.leads)
+    today = today_in(ZoneInfo(settings.timezone)).isoformat()
+    note = notes or f"Researched {today}; {website}; {source_tier or 'manual intake'}"
+    row = [
+        lead_id,
+        "Done",
+        "Queued",
+        "",
+        company,
+        first_name,
+        email,
+        industry,
+        trigger,
+        handoff,
+        topic,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        note,
+    ]
+    repo.append_rows([row])
+    return {"ok": True, "updatedCount": 1, "skippedCount": 0, "notes": [f"Wrote {lead_id}"], "leadId": lead_id}
+
+
+def run_review(body: dict) -> dict:
+    _settings, repo, data = _writable()
+    _require_headers(data)
+    lead_id = str(body.get("leadId") or "")
+    reason = str(body.get("reason") or "").strip()
+    lead = next((item for item in data.leads if item.lead_id == lead_id), None)
+    if lead is None:
+        raise ConfigError(f"{lead_id} was not found.")
+    if lead.status_key.startswith(("sent", "replied", "closed")):
+        raise ConfigError("Sent, replied, or closed rows cannot be marked Needs Review from the UI.")
+    lead.set_field("outreach_status", NEEDS_REVIEW)
+    if reason:
+        notes = lead.text("notes")
+        lead.set_field("notes", (notes + "; " if notes else "") + f"Needs Review: {reason}")
+    repo.save(lead)
+    return {"ok": True, "updatedCount": 1, "skippedCount": 0, "notes": [f"{lead_id} marked Needs Review"]}
+
+
+def run_delete(body: dict) -> dict:
+    if body.get("confirm") is not True:
+        raise ConfigError("Delete needs confirm.")
+    lead_ids = _id_set(body)
+    if not lead_ids:
+        raise ConfigError("Select at least one lead to delete.")
+    _settings, repo, data = _writable()
+    _require_headers(data)
+    matched = [lead for lead in data.leads if lead.lead_id in lead_ids]
+    missing = sorted(lead_ids - {lead.lead_id for lead in matched})
+    if not matched:
+        raise ConfigError("None of the selected leads were found on the test sheet.")
+    repo.delete_rows([lead.row_number for lead in matched], data.header_row or 1)
+    notes = [f"Deleted {len(matched)} lead{'s' if len(matched) != 1 else ''} from the test sheet."]
+    if missing:
+        notes.append("Not found: " + ", ".join(missing))
+    return {
+        "ok": True,
+        "updatedCount": len(matched),
+        "skippedCount": len(missing),
+        "notes": notes,
+    }
+
+
+def run_send(body: dict) -> dict:
+    dry_run = body.get("dry_run", True)
+    if dry_run is not False:
+        dry_run = True
+    settings, repo, data = _writable()
+    _require_headers(data)
+    zone = ZoneInfo(settings.timezone)
+    now = datetime.now(zone)
+    phase = settings.phase_for(now.date())
+    state = SendState.load(settings.root / "data" / "send_state.json")
+    plan = plan_sends(
+        data.leads,
+        today=now.date(),
+        mailboxes=[box.email for box in settings.mailboxes],
+        sent_today=sent_today_by_mailbox(data.leads, state, now.date().isoformat()),
+        phase=phase,
+        reply_to=settings.reply_to,
+    )
+    preview = [
+        {"leadId": job.lead_id, "touch": job.touch, "mailbox": job.mailbox, "toEmail": job.to_email}
+        for job in plan.sends
+    ]
+    skipped = [{"leadId": skip.lead_id, "reason": skip.reason} for skip in plan.skips]
+    if dry_run:
+        return {
+            "dryRun": True,
+            "claimedCount": 0,
+            "eligibleCount": len(plan.sends),
+            "skippedDuplicates": skipped,
+            "plan": preview,
+            "errors": [],
+        }
+    if body.get("confirm") is not True or str(body.get("phrase") or "") != "SEND":
+        raise ConfigError("Live send requires confirm and the typed phrase SEND.")
+    if not in_send_window(now, settings.business_hours.start, settings.business_hours.end):
+        raise ConfigError("Outside the send window. Nothing was sent.")
+    from outreach.mailer import SmtpMailer
+    from outreach.worker import run_sends
+
+    summary = run_sends(
+        data.leads,
+        plan,
+        repo=repo,
+        settings=settings,
+        state=state,
+        mailer=SmtpMailer(settings),
+        confirm=True,
+        now_fn=lambda: datetime.now(zone),
+        sleep=__import__("time").sleep,
+    )
+    return {
+        "dryRun": False,
+        "claimedCount": len(summary.sent),
+        "eligibleCount": len(plan.sends),
+        "skippedDuplicates": skipped,
+        "plan": preview,
+        "errors": [f"{lead_id}: {detail}" for lead_id, detail in summary.failed],
+        "unconfirmed": list(summary.unconfirmed),
+    }
+
+
+def _writable():
+    settings = load_settings()
+    repo = GoogleSheetRepository(settings)
+    data = repo.load()
+    return settings, repo, data
+
+
+def _require_headers(data: SheetData) -> None:
+    if not data.ready:
+        raise ConfigError("Outreach Tracker has no Lead ID header yet.")
+    missing = missing_headers(data.present, tuple(COLUMNS))
+    if missing:
+        raise ConfigError("Missing headers: " + ", ".join(missing))
+
+
+def _lead_row(lead: Lead) -> dict:
+    return {
+        "rowNumber": lead.row_number,
+        "leadId": lead.text("lead_id"),
+        "researchStatus": lead.text("research_status"),
+        "outreachStatus": lead.text("outreach_status"),
+        "assignedSender": lead.text("assigned_sender"),
+        "company": lead.text("company"),
+        "firstName": lead.text("first_name"),
+        "email": lead.text("email"),
+        "industry": lead.text("industry"),
+        "trigger": lead.text("trigger"),
+        "handoff": lead.text("handoff"),
+        "topic": lead.text("topic"),
+        "subject": lead.text("subject"),
+        "day0": lead.text("day0"),
+        "day4": lead.text("day4"),
+        "day8": lead.text("day8"),
+        "day14": lead.text("day14"),
+        "messageId": lead.text("message_id"),
+        "lastAction": lead.text("last_action"),
+        "nextAction": lead.text("next_action"),
+        "notes": lead.text("notes"),
+    }
+
+
+def _sheet_id(settings, sheet: str) -> str:
+    if sheet == "live":
+        if settings.prior_spreadsheet_ids:
+            return settings.prior_spreadsheet_ids[0]
+        return LIVE_SHEET_ID
+    return settings.spreadsheet_id
+
+
+def _sheet_label(sheet_id: str) -> str:
+    if sheet_id == LIVE_SHEET_ID:
+        return "Client Leads status"
+    return "Test spreadsheet"
+
+
+def _id_set(body: dict) -> set[str]:
+    raw = body.get("leadIds") or []
+    if not isinstance(raw, list):
+        return set()
+    return {str(item) for item in raw if str(item).strip()}
+
+
+def _sent_this_hour(state: SendState, now: datetime) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    prefix = now.strftime("%Y-%m-%dT%H")
+    for record in state.records:
+        if not record.smtp_ok or not record.at.startswith(prefix):
+            continue
+        key = record.mailbox.casefold()
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _next_slot(now: datetime, settings) -> str:
+    start = settings.business_hours.start
+    end = settings.business_hours.end
+    candidate = now
+    for _ in range(8):
+        if candidate.weekday() < 5:
+            open_at = candidate.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
+            close_at = candidate.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+            if candidate < open_at:
+                return open_at.isoformat(timespec="minutes")
+            if candidate < close_at and candidate.date() == now.date() and in_send_window(now, start, end):
+                return now.isoformat(timespec="minutes")
+        candidate = (candidate + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return ""
+
+
+def _match_reason(seen, company: str, email: str, website: str) -> str:
+    if company and company_key(company) in seen.companies:
+        return "company"
+    if email and email.casefold() in seen.emails:
+        return "email"
+    host = host_of(website)
+    if host and host in seen.domains:
+        return "domain"
+    if "@" in email:
+        domain = email.split("@", 1)[1].casefold()
+        if domain in seen.domains:
+            return "domain"
+    return ""
+
+
+def _lead_matches(lead: Lead, company: str, email: str, website: str) -> bool:
+    if company and company_key(lead.text("company")) == company_key(company):
+        return True
+    if email and lead.text("email").casefold() == email.casefold():
+        return True
+    host = host_of(website)
+    notes_host = host_of(lead.text("notes"))
+    if host and (host == notes_host or host in lead.text("email").casefold()):
+        return True
+    return False

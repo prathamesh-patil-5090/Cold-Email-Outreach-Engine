@@ -53,6 +53,34 @@ class GoogleSheetRepository:
             raise ConfigError(f"Could not append leads: {exc}") from exc
         return result.get("updates", {}).get("updatedRange", "")
 
+    def delete_rows(self, row_numbers: list[int], header_row: int) -> None:
+        targets = sorted({row for row in row_numbers if row > header_row}, reverse=True)
+        if not targets:
+            return
+        from googleapiclient.errors import HttpError
+
+        gid = self._sheet_gid()
+        requests = [
+            {
+                "deleteDimension": {
+                    "range": {
+                        "sheetId": gid,
+                        "dimension": "ROWS",
+                        "startIndex": row_number - 1,
+                        "endIndex": row_number,
+                    }
+                }
+            }
+            for row_number in targets
+        ]
+        try:
+            self._api().spreadsheets().batchUpdate(
+                spreadsheetId=self.settings.spreadsheet_id,
+                body={"requests": requests},
+            ).execute()
+        except HttpError as exc:
+            raise ConfigError(f"Could not delete sheet rows: {exc}") from exc
+
     def save(self, lead: Lead) -> None:
         if not lead.dirty:
             return
@@ -98,6 +126,24 @@ class GoogleSheetRepository:
                 f"Google said: {exc}"
             ) from exc
         return result.get("values", [])
+
+    def _sheet_gid(self) -> int:
+        from googleapiclient.errors import HttpError
+
+        try:
+            meta = (
+                self._api()
+                .spreadsheets()
+                .get(spreadsheetId=self.settings.spreadsheet_id, fields="sheets.properties")
+                .execute()
+            )
+        except HttpError as exc:
+            raise ConfigError(f"Could not read the test spreadsheet tabs: {exc}") from exc
+        for sheet in meta.get("sheets", []):
+            props = sheet.get("properties") or {}
+            if props.get("title") == self.settings.worksheet:
+                return int(props["sheetId"])
+        raise ConfigError(f"Worksheet '{self.settings.worksheet}' was not found.")
 
     def _api(self):
         if self._service is None:
