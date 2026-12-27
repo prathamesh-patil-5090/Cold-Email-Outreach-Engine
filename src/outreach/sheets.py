@@ -28,7 +28,9 @@ class GoogleSheetRepository:
             f"{_quote(self.settings.worksheet)}!A1:T5000",
             spreadsheet_id=spreadsheet_id,
         )
-        return parse_grid(rows)
+        data = parse_grid(rows)
+        self._columns = _column_index(rows, data.header_row)
+        return data
 
     def append_rows(self, rows: list[list[str]]) -> str:
         if not rows:
@@ -81,7 +83,7 @@ class GoogleSheetRepository:
         except HttpError as exc:
             raise ConfigError(f"Could not delete sheet rows: {exc}") from exc
 
-    def save(self, lead: Lead) -> None:
+    def save(self, lead: Lead, spreadsheet_id: str | None = None) -> None:
         if not lead.dirty:
             return
         payload = []
@@ -97,7 +99,7 @@ class GoogleSheetRepository:
 
         try:
             self._api().spreadsheets().values().batchUpdate(
-                spreadsheetId=self.settings.spreadsheet_id,
+                spreadsheetId=spreadsheet_id or self.settings.spreadsheet_id,
                 body={"valueInputOption": "RAW", "data": payload},
             ).execute()
         except HttpError as exc:

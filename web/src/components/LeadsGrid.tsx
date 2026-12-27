@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/table";
 import { getLeads, postDelete, postJob } from "@/lib/bridge-client";
 import { copyQa, dash, emailCheck, uniqueLabels } from "@/lib/format";
+import { OUTREACH_STATUSES } from "@/lib/outreach-status";
 import type { LeadRow, LeadsResponse } from "@/types/sheet";
 
 const BASE_OUTREACH = [
@@ -157,7 +158,9 @@ export function LeadsGrid() {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   async function refresh() {
-    setData(await getLeads(sheet));
+    const payload = await getLeads(sheet);
+    setData(payload);
+    setActive((current) => (current ? payload.rows.find((row) => row.leadId === current.leadId) || null : null));
   }
 
   useEffect(() => {
@@ -410,7 +413,7 @@ export function LeadsGrid() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Leads"
-        description="Inspect the tracker, verify queued rows, and assemble missing copy."
+        description="Inspect the tracker, change Outreach Status, verify queued rows, and assemble missing copy."
         chip={data ? `${filteredRows.length} of ${data.rows.length} rows` : "Loading"}
       />
       <ShellAlerts />
@@ -658,6 +661,8 @@ export function LeadsGrid() {
         onOpenChange={(open) => !open && setActive(null)}
         locked={locked}
         readOnly={sheet === "live"}
+        sheet={sheet}
+        statusOptions={[...OUTREACH_STATUSES, ...source.map((row) => row.outreachStatus)]}
         onChanged={() => refresh()}
       />
     </div>

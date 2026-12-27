@@ -1,8 +1,9 @@
 """JSON bridge for the local Next.js UI.
 
 Binds to 127.0.0.1:8765. The Google Sheet stays the source of truth.
-Live writes go only to the configured test spreadsheet. The live Client
-Leads sheet is readable for inspection and dedupe.
+Most writes go only to the configured test spreadsheet. Outreach Status
+can be updated on the sheet currently open, including Client Leads.
+Other live writes stay blocked.
 """
 
 from __future__ import annotations
@@ -32,6 +33,23 @@ DEFAULT_PORT = 8765
 TEST_SHEET_ID = "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc"
 LIVE_SHEET_ID = "10bG1KRHdNJBlngmKfxe71thZ5IkMk2wUvJBbhxXV_K8"
 REPLY_TO = "prathamesh@pratz.is-a.dev"
+OUTREACH_STATUSES = (
+    "Queued",
+    "Needs Review",
+    "Invalid Email",
+    "Not Sent",
+    "Sent - Day 0",
+    "Sent - Day 4",
+    "Sent - Day 8",
+    "Sent - Day 14",
+    "Replied",
+    "Replied - Interested",
+    "Replied - Not Interested",
+    "Closed",
+    "Closed - Not Interested",
+    "Bounced",
+    "Stopped",
+)
 
 _LOCK = threading.Lock()
 
@@ -99,6 +117,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/leads/delete":
                 self._json(run_delete(body))
+                return
+            if parsed.path == "/api/leads/status":
+                self._json(run_status(body))
                 return
             self._json({"error": "Unknown path"}, status=404)
         except ConfigError as exc:
@@ -387,6 +408,47 @@ def run_review(body: dict) -> dict:
         lead.set_field("notes", (notes + "; " if notes else "") + f"Needs Review: {reason}")
     repo.save(lead)
     return {"ok": True, "updatedCount": 1, "skippedCount": 0, "notes": [f"{lead_id} marked Needs Review"]}
+
+
+def run_status(body: dict) -> dict:
+    settings = load_settings()
+    sheet = str(body.get("sheet") or "test").strip().lower()
+    if sheet not in {"test", "live"}:
+        raise ConfigError("Sheet must be test or live.")
+    lead_id = str(body.get("leadId") or "").strip()
+    status = str(body.get("status") or "").strip()
+    if not lead_id:
+        raise ConfigError("Lead ID is required.")
+    if not status:
+        raise ConfigError("Outreach Status is required.")
+    repo = GoogleSheetRepository(settings)
+    sheet_id = _sheet_id(settings, sheet)
+    data = repo.load() if sheet_id == settings.spreadsheet_id else repo.load_spreadsheet(sheet_id)
+    _require_headers(data)
+    known = set(OUTREACH_STATUSES) | {lead.text("outreach_status") for lead in data.leads if lead.text("outreach_status")}
+    if status not in known:
+        raise ConfigError("Unknown Outreach Status.")
+    lead = next((item for item in data.leads if item.lead_id == lead_id), None)
+    if lead is None:
+        raise ConfigError(f"{lead_id} was not found.")
+    previous = lead.text("outreach_status")
+    if previous == status:
+        return {
+            "ok": True,
+            "updatedCount": 0,
+            "skippedCount": 1,
+            "notes": [f"{lead_id} is already {status}"],
+            "outreachStatus": status,
+        }
+    lead.set_field("outreach_status", status)
+    repo.save(lead, spreadsheet_id=sheet_id)
+    return {
+        "ok": True,
+        "updatedCount": 1,
+        "skippedCount": 0,
+        "notes": [f"{lead_id} Outreach Status set to {status}"],
+        "outreachStatus": status,
+    }
 
 
 def run_delete(body: dict) -> dict:

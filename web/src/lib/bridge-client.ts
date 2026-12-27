@@ -40,6 +40,16 @@ export async function postJob(path: "verify" | "assemble" | "find" | "review", b
   );
 }
 
+export async function postStatus(sheet: SheetKey, leadId: string, status: string) {
+  return readJson<JobResult & { outreachStatus: string }>(
+    await fetch("/api/outreach/leads/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sheet, leadId, status }),
+    }),
+  );
+}
+
 export async function postDelete(leadIds: string[]) {
   return readJson<JobResult>(
     await fetch("/api/outreach/leads/delete", {

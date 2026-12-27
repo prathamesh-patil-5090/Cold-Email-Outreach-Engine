@@ -17,9 +17,9 @@ export function ShellAlerts() {
       ) : null}
       {sheet === "live" ? (
         <Alert>
-          <AlertTitle>Live sheet is read-only</AlertTitle>
+          <AlertTitle>Live sheet</AlertTitle>
           <AlertDescription>
-            Client Leads status is for inspection and dedupe. Writes stay on the test spreadsheet.
+            Client Leads status can update Outreach Status from a lead. Other writes stay on the test spreadsheet.
           </AlertDescription>
         </Alert>
       ) : null}

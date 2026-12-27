@@ -1,10 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -15,9 +22,10 @@ import {
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { postJob } from "@/lib/bridge-client";
+import { postJob, postStatus } from "@/lib/bridge-client";
 import { copyQa, dash, emailCheck } from "@/lib/format";
-import type { LeadRow } from "@/types/sheet";
+import { outreachStatusOptions } from "@/lib/outreach-status";
+import type { LeadRow, SheetKey } from "@/types/sheet";
 
 function rewriteLocked(status: string) {
   const key = status.toLowerCase();
@@ -39,6 +47,8 @@ export function LeadDrawer({
   onOpenChange,
   locked,
   readOnly,
+  sheet,
+  statusOptions,
   onChanged,
 }: {
   lead: LeadRow | null;
@@ -46,12 +56,36 @@ export function LeadDrawer({
   onOpenChange: (open: boolean) => void;
   locked: boolean;
   readOnly: boolean;
+  sheet: SheetKey;
+  statusOptions: string[];
   onChanged: () => void;
 }) {
   const [reason, setReason] = useState("");
+  const [status, setStatus] = useState("");
+  const [savingStatus, setSavingStatus] = useState(false);
   const blocked = !lead || rewriteLocked(lead.outreachStatus);
   const email = lead ? emailCheck(lead.notes) : "pending";
   const qa = lead ? copyQa(lead.notes) : "pending";
+  const options = outreachStatusOptions(lead?.outreachStatus || "", statusOptions);
+
+  useEffect(() => {
+    setStatus(lead?.outreachStatus || "");
+    setReason("");
+  }, [lead?.leadId, lead?.outreachStatus]);
+
+  async function saveStatus() {
+    if (!lead || !status || status === lead.outreachStatus) return;
+    setSavingStatus(true);
+    try {
+      const result = await postStatus(sheet, lead.leadId, status);
+      toast.success(result.notes[0] || "Outreach Status updated");
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update Outreach Status");
+    } finally {
+      setSavingStatus(false);
+    }
+  }
 
   async function markReview() {
     if (!lead) return;
@@ -92,6 +126,34 @@ export function LeadDrawer({
               <Badge variant={email === "INVALID" ? "destructive" : "secondary"}>Email {email}</Badge>
               <Badge variant={qa === "FAIL" ? "destructive" : "outline"}>QA {qa}</Badge>
             </div>
+            <section className="space-y-2">
+              <h2 className="text-sm font-medium">Outreach Status</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={status || null}
+                  onValueChange={(next) => setStatus(String(next || ""))}
+                  disabled={locked || savingStatus}
+                >
+                  <SelectTrigger aria-label="Outreach Status" className="min-w-52 bg-background">
+                    <SelectValue placeholder="Choose status" />
+                  </SelectTrigger>
+                  <SelectContent className="z-[70]">
+                    {options.map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {item}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  size="sm"
+                  disabled={locked || savingStatus || !status || status === lead.outreachStatus}
+                  onClick={saveStatus}
+                >
+                  Save status
+                </Button>
+              </div>
+            </section>
 
             <section className="space-y-3">
               <h2 className="text-sm font-medium">Research</h2>
