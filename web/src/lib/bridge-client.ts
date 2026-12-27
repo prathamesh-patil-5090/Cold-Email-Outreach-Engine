@@ -15,8 +15,9 @@ async function readJson<T>(response: Response): Promise<T> {
   return payload;
 }
 
-export async function getToday(): Promise<TodayStatus> {
-  return readJson(await fetch("/api/outreach/today", { cache: "no-store" }));
+export async function getToday(dailyCap?: number): Promise<TodayStatus> {
+  const query = dailyCap ? `?dailyCap=${dailyCap}` : "";
+  return readJson(await fetch(`/api/outreach/today${query}`, { cache: "no-store" }));
 }
 
 export async function getLeads(sheet: SheetKey): Promise<LeadsResponse> {
@@ -60,7 +61,7 @@ export async function postDelete(leadIds: string[]) {
   );
 }
 
-export async function postSend(body: { dry_run: boolean; confirm?: boolean; phrase?: string }) {
+export async function postSend(body: { dry_run: boolean; confirm?: boolean; phrase?: string; dailyCap?: number }) {
   return readJson<SendResult>(
     await fetch("/api/outreach/send", {
       method: "POST",

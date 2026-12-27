@@ -71,7 +71,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             if parsed.path == "/api/today":
-                self._json(today_payload())
+                query = parse_qs(parsed.query)
+                self._json(today_payload(_daily_cap((query.get("dailyCap") or [None])[0])))
                 return
             if parsed.path == "/api/leads":
                 sheet = (parse_qs(parsed.query).get("sheet") or ["test"])[0]
@@ -155,7 +156,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
 
 
-def today_payload() -> dict:
+def _daily_cap(raw) -> int | None:
+    if raw in (None, ""):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("Daily cap must be a whole number.") from exc
+    if value < 1:
+        raise ConfigError("Daily cap must be at least 1.")
+    return value
+
+
+def today_payload(daily_cap: int | None = None) -> dict:
     settings = load_settings()
     repo = GoogleSheetRepository(settings)
     data = repo.load()
@@ -178,6 +191,7 @@ def today_payload() -> dict:
             sent_today=sent_today,
             phase=phase,
             reply_to=settings.reply_to,
+            total_daily_cap=daily_cap,
         )
         eligible = len(plan.sends)
         plan_rows = [
@@ -492,6 +506,7 @@ def run_send(body: dict) -> dict:
         sent_today=sent_today_by_mailbox(data.leads, state, now.date().isoformat()),
         phase=phase,
         reply_to=settings.reply_to,
+        total_daily_cap=_daily_cap(body.get("dailyCap")),
     )
     preview = [
         {"leadId": job.lead_id, "touch": job.touch, "mailbox": job.mailbox, "toEmail": job.to_email}

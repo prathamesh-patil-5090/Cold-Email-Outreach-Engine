@@ -87,7 +87,8 @@ The reply inbox does not need an app password.
 ## Commands
 
 ```bash
-outreach ui              # JSON bridge at http://127.0.0.1:8765
+pnpm dev                 # bridge on 127.0.0.1:8765 and UI on 127.0.0.1:3000
+outreach ui              # JSON bridge only, at http://127.0.0.1:8765
 # then, in web/: npm run dev   → http://127.0.0.1:3000
 outreach find            # Brave search for 5 new leads; prints rows, writes nothing
 outreach find --write    # append those research rows (A–K and T). L–S stay blank
@@ -104,7 +105,7 @@ outreach run             # verify, assemble, check, then print the send plan
 outreach run --confirm   # verify, assemble, check, and send
 ```
 
-`outreach ui` starts the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today shows the dry-run plan. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
+`pnpm dev` from the repo root starts both. `outreach ui` starts only the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today shows the dry-run plan. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
 
 `outreach find` opens Brave, searches Maharashtra, Gujarat, and Bengaluru manufacturers, and drops anyone already on this tracker or the earlier Client Leads sheet. It reads the company's contact, about, team, and brochure pages first. A personal address printed on that site wins. A shared inbox printed under a named person is next. A personal address that shows up only on a directory is noted and not used. The finder never invents a `firstname@domain` address. `--write` appends the rows. Subject and the four emails stay blank.
 

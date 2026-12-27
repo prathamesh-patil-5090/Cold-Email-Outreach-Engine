@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useShell } from "@/components/AppShell";
+import { DailyCapInput, useDailyCap } from "@/components/DailyCapInput";
 import { PageHeader } from "@/components/PageHeader";
 import { ScheduleCopyDrawer } from "@/components/ScheduleCopyDrawer";
 import { ShellAlerts } from "@/components/ShellAlerts";
@@ -34,18 +35,21 @@ import { getLeads, getToday } from "@/lib/bridge-client";
 import { dash } from "@/lib/format";
 import {
   abbreviateMailbox,
+  capPlanDays,
   formatDay,
   groupByDate,
   mailboxCapacity,
   nextDueDay,
+  planWithinCap,
   scheduleKpis,
   scheduledLeads,
   todayIst,
   touchMixLine,
   unscheduledQueued,
   weekStrips,
+  weeksCovering,
   type NextTouch,
-  type ScheduledLead,
+  type PlannedLead,
 } from "@/lib/schedule";
 import type { LeadsResponse, TodayStatus } from "@/types/sheet";
 
@@ -61,7 +65,7 @@ export function ScheduleView() {
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [hideEmptyWeeks, setHideEmptyWeeks] = useState(false);
   const [dayOpen, setDayOpen] = useState(false);
-  const [active, setActive] = useState<ScheduledLead | null>(null);
+  const [active, setActive] = useState<PlannedLead | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,21 +92,31 @@ export function ScheduleView() {
   const today = todayIst();
   const rows = useMemo(() => data?.rows || [], [data]);
   const scheduled = useMemo(() => scheduledLeads(rows), [rows]);
-  const groups = useMemo(() => groupByDate(scheduled), [scheduled]);
-  const overdue = useMemo(() => groups.filter((group) => group.date < today), [groups, today]);
+  const mailboxTotal = mailboxCapacity((todayStatus?.mailboxes || []).map((box) => box.dailyCap));
+  const { cap: capacity } = useDailyCap(mailboxTotal);
+  const planned = useMemo(() => planWithinCap(scheduled, capacity, today), [scheduled, capacity, today]);
+  const groups = useMemo(() => groupByDate(planned, (row) => (row as PlannedLead).plannedDate), [planned]);
+  const originalGroups = useMemo(() => groupByDate(scheduled), [scheduled]);
+  const planDays = useMemo(() => capPlanDays(scheduled, planned), [scheduled, planned]);
+  const planByDate = useMemo(() => Object.fromEntries(planDays.map((day) => [day.date, day])), [planDays]);
+  const movedCount = planned.filter((row) => row.plannedDate !== row.scheduleDate).length;
+  const changedDays = planDays.filter((day) => day.movedIn > 0 || day.movedOut > 0);
+  const overdue = useMemo(() => originalGroups.filter((group) => group.date < today), [originalGroups, today]);
   const upcoming = useMemo(() => groups.filter((group) => group.date >= today), [groups, today]);
-  const capacity = mailboxCapacity((todayStatus?.mailboxes || []).map((box) => box.dailyCap));
   const kpis = useMemo(() => scheduleKpis(groups, capacity), [groups, capacity]);
-  const weeks = useMemo(() => weekStrips(today, groups), [today, groups]);
+  const weeks = useMemo(
+    () => weekStrips(today, groups, weeksCovering(today, groups.map((group) => group.date))),
+    [today, groups],
+  );
   const visibleWeeks = useMemo(
     () => (hideEmptyWeeks ? weeks.filter((week) => week.days.some((day) => day.count > 0)) : weeks),
     [hideEmptyWeeks, weeks],
   );
   const waiting = unscheduledQueued(rows);
-  const activeDate = selectedDate || upcoming[0]?.date || overdue[0]?.date || today;
+  const activeDate = selectedDate || upcoming[0]?.date || today;
   const selectedRows = useMemo(
-    () => scheduled.filter((row) => row.scheduleDate === activeDate),
-    [scheduled, activeDate],
+    () => planned.filter((row) => row.plannedDate === activeDate),
+    [planned, activeDate],
   );
   const selectedGroup = groups.find((group) => group.date === activeDate);
   const dayMailboxes = useMemo(
@@ -119,7 +133,7 @@ export function ScheduleView() {
     [selectedRows, touchFilter, mailboxFilter],
   );
 
-  const columns = useMemo<ColumnDef<ScheduledLead>[]>(
+  const columns = useMemo<ColumnDef<PlannedLead>[]>(
     () => [
       {
         accessorKey: "leadId",
@@ -165,6 +179,16 @@ export function ScheduleView() {
           </span>
         ),
       },
+      {
+        accessorKey: "plannedDate",
+        header: "Plan day",
+        cell: ({ row }) => (
+          <span>
+            {row.original.plannedDate}
+            {row.original.plannedDate !== row.original.scheduleDate ? " · moved" : ""}
+          </span>
+        ),
+      },
     ],
     [],
   );
@@ -188,10 +212,11 @@ export function ScheduleView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Schedule"
-        description="Upcoming follow-ups on weekdays. Saturday and Sunday dates roll to Monday. This page does not send."
+        description="Upcoming follow-ups on weekdays. Saturday and Sunday dates roll to Monday. Days over the cap move to the next day with room. This page does not send or change the sheet."
         chip={data ? `${scheduled.length} scheduled` : "Loading"}
       />
       <ShellAlerts />
+      <DailyCapInput mailboxCapacity={mailboxTotal} value={capacity} />
       {sheet === "test" && waiting > 0 ? (
         <p className="text-sm text-muted-foreground">
           {waiting} queued row{waiting === 1 ? "" : "s"} on the test sheet {waiting === 1 ? "has" : "have"} no Next
@@ -223,15 +248,15 @@ export function ScheduleView() {
         <button
           type="button"
           className="text-left"
-          disabled={!kpis.firstOverCap}
-          onClick={() => kpis.firstOverCap && selectDate(kpis.firstOverCap)}
+          disabled={!changedDays[0]}
+          onClick={() => changedDays[0] && selectDate(changedDays[0].date)}
         >
           <Card size="sm" className={kpis.capWarnings ? "ring-destructive/40" : undefined}>
             <CardHeader>
-              <CardDescription>Cap Warnings</CardDescription>
-              <CardTitle className="text-2xl">{data && todayStatus ? kpis.capWarnings : "—"}</CardTitle>
+              <CardDescription>Moved for cap</CardDescription>
+              <CardTitle className="text-2xl">{data && todayStatus ? movedCount : "—"}</CardTitle>
               <CardDescription>
-                {capacity ? `${capacity}/day across mailboxes` : "Mailbox capacity"}
+                {capacity ? `${capacity}/day total` : "Daily cap"}
               </CardDescription>
             </CardHeader>
           </Card>
@@ -244,12 +269,43 @@ export function ScheduleView() {
               key={group.date}
               variant={dayOpen && selectedDate === group.date ? "default" : "outline"}
               size="sm"
-              onClick={() => selectDate(group.date)}
+              onClick={() => {
+                const plannedDay = planned.find((row) => row.leadId === group.rows[0]?.leadId)?.plannedDate;
+                selectDate(plannedDay || group.date);
+              }}
             >
               Overdue {formatDay(group.date)} · {group.rows.length}
             </Button>
           ))}
         </div>
+      ) : null}
+      {changedDays.length > 0 ? (
+        <Card size="sm">
+          <CardHeader>
+            <CardTitle>Cap plan</CardTitle>
+            <CardDescription>
+              {capacity}/day. Each day keeps its own due follow-ups first. Overflow moves to the next weekday with room.
+              Sheet dates stay as they are.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-1.5">
+            {changedDays.map((day) => (
+              <button
+                key={day.date}
+                type="button"
+                className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border px-2 py-1.5 text-left text-sm"
+                onClick={() => selectDate(day.date)}
+              >
+                <span className="font-medium">{formatDay(day.date)}</span>
+                <span className="text-muted-foreground">
+                  {day.due} due · {day.planned} planned
+                  {day.movedOut ? ` · ${day.movedOut} moved out` : ""}
+                  {day.movedIn ? ` · ${day.movedIn} moved in` : ""}
+                </span>
+              </button>
+            ))}
+          </CardContent>
+        </Card>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">Week view</p>
@@ -280,7 +336,12 @@ export function ScheduleView() {
                   <p className="text-sm font-medium">
                     {day.day} {day.month}
                   </p>
-                  <p className="text-[11px] text-muted-foreground">{day.count} due</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {day.count} planned
+                    {planByDate[day.date]?.due && planByDate[day.date].due !== day.count
+                      ? ` · ${planByDate[day.date].due} due`
+                      : ""}
+                  </p>
                   <p className="truncate text-[11px] text-muted-foreground">{touchMixLine(day) || "—"}</p>
                 </button>
               ))}

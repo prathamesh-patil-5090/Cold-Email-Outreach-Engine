@@ -8,6 +8,18 @@ export type ScheduledLead = LeadRow & {
   nextTouch: NextTouch;
 };
 
+export type PlannedLead = ScheduledLead & {
+  plannedDate: string;
+};
+
+export type CapPlanDay = {
+  date: string;
+  due: number;
+  planned: number;
+  movedIn: number;
+  movedOut: number;
+};
+
 export type DayGroup = {
   date: string;
   rows: ScheduledLead[];
@@ -81,12 +93,13 @@ export function scheduledLeads(rows: LeadRow[]): ScheduledLead[] {
   );
 }
 
-export function groupByDate(rows: ScheduledLead[]): DayGroup[] {
+export function groupByDate(rows: ScheduledLead[], dateOf: (row: ScheduledLead) => string = (row) => row.scheduleDate): DayGroup[] {
   const groups = new Map<string, ScheduledLead[]>();
   for (const row of rows) {
-    const current = groups.get(row.scheduleDate) || [];
+    const key = dateOf(row);
+    const current = groups.get(key) || [];
     current.push(row);
-    groups.set(row.scheduleDate, current);
+    groups.set(key, current);
   }
   return Array.from(groups.entries())
     .sort(([left], [right]) => left.localeCompare(right))
@@ -142,6 +155,92 @@ export function scheduleKpis(groups: DayGroup[], dailyCapacity: number): Schedul
 
 export function mailboxCapacity(dailyCaps: number[]) {
   return dailyCaps.reduce((sum, cap) => sum + cap, 0);
+}
+
+export function planningStart(today: string) {
+  return nextWeekday(today);
+}
+
+export function planWithinCap(rows: ScheduledLead[], dailyCap: number, today: string): PlannedLead[] {
+  if (dailyCap <= 0) {
+    return rows.map((row) => ({ ...row, plannedDate: row.scheduleDate }));
+  }
+
+  const start = planningStart(today);
+  const byDay = new Map<string, ScheduledLead[]>();
+  for (const row of rows) {
+    const day = row.scheduleDate < start ? start : row.scheduleDate;
+    const list = byDay.get(day) || [];
+    list.push(row);
+    byDay.set(day, list);
+  }
+  for (const list of byDay.values()) {
+    list.sort((left, right) => left.dueDate.localeCompare(right.dueDate) || left.leadId.localeCompare(right.leadId));
+  }
+
+  const originalDays = Array.from(byDay.keys()).sort();
+  const lastOriginal = originalDays[originalDays.length - 1] || start;
+  let cursor = originalDays[0] || start;
+  let carry: ScheduledLead[] = [];
+  const planned: PlannedLead[] = [];
+
+  for (let step = 0; step < 400; step += 1) {
+    if (isWeekend(cursor)) {
+      cursor = nextWeekday(cursor);
+      continue;
+    }
+    const own = byDay.get(cursor) || [];
+    const keptOwn = own.slice(0, dailyCap);
+    const room = dailyCap - keptOwn.length;
+    const keptCarry = carry.slice(0, room);
+    carry = [...carry.slice(room), ...own.slice(dailyCap)];
+    for (const row of keptCarry) planned.push({ ...row, plannedDate: cursor });
+    for (const row of keptOwn) planned.push({ ...row, plannedDate: cursor });
+    if (cursor >= lastOriginal && carry.length === 0) break;
+    cursor = nextWeekday(addDays(cursor, 1));
+  }
+
+  return planned.sort(
+    (left, right) =>
+      left.plannedDate.localeCompare(right.plannedDate) ||
+      left.dueDate.localeCompare(right.dueDate) ||
+      left.leadId.localeCompare(right.leadId),
+  );
+}
+
+export function capPlanDays(original: ScheduledLead[], planned: PlannedLead[]): CapPlanDay[] {
+  const due = new Map<string, number>();
+  const movedOut = new Map<string, number>();
+  const movedIn = new Map<string, number>();
+  const plannedCount = new Map<string, number>();
+  for (const row of original) {
+    due.set(row.scheduleDate, (due.get(row.scheduleDate) || 0) + 1);
+  }
+  for (const row of planned) {
+    plannedCount.set(row.plannedDate, (plannedCount.get(row.plannedDate) || 0) + 1);
+    if (row.plannedDate !== row.scheduleDate) {
+      movedOut.set(row.scheduleDate, (movedOut.get(row.scheduleDate) || 0) + 1);
+      movedIn.set(row.plannedDate, (movedIn.get(row.plannedDate) || 0) + 1);
+    }
+  }
+  return Array.from(new Set([...due.keys(), ...plannedCount.keys()]))
+    .sort()
+    .map((date) => ({
+      date,
+      due: due.get(date) || 0,
+      planned: plannedCount.get(date) || 0,
+      movedIn: movedIn.get(date) || 0,
+      movedOut: movedOut.get(date) || 0,
+    }));
+}
+
+export function weeksCovering(today: string, dates: string[], minimum = 4) {
+  const last = dates.filter(Boolean).sort().at(-1);
+  if (!last) return minimum;
+  const first = startOfWeek(today);
+  let weeks = minimum;
+  while (addDays(first, (weeks - 1) * 7 + 4) < last) weeks += 1;
+  return weeks;
 }
 
 export function nextDueDay(groups: DayGroup[], today: string, after = "") {

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useShell } from "@/components/AppShell";
+import { DailyCapInput, useDailyCap } from "@/components/DailyCapInput";
 import { PageHeader } from "@/components/PageHeader";
 import { ShellAlerts } from "@/components/ShellAlerts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -27,6 +28,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { getToday, postSend } from "@/lib/bridge-client";
+import { mailboxCapacity } from "@/lib/schedule";
 import { formatIst } from "@/lib/format";
 import { sendConfirmSchema } from "@/lib/validators";
 import type { SendResult, TodayStatus } from "@/types/sheet";
@@ -43,10 +45,12 @@ export function TodayView() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
+  const mailboxTotal = mailboxCapacity((today?.mailboxes || []).map((box) => box.dailyCap));
+  const { cap } = useDailyCap(mailboxTotal);
 
-  async function refresh() {
+  async function refresh(dailyCap = cap) {
     try {
-      setToday(await getToday());
+      setToday(await getToday(dailyCap || undefined));
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load today");
@@ -55,7 +59,7 @@ export function TodayView() {
 
   useEffect(() => {
     let cancelled = false;
-    getToday()
+    getToday(cap || undefined)
       .then((payload) => {
         if (!cancelled) {
           setToday(payload);
@@ -68,12 +72,12 @@ export function TodayView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [cap]);
 
   async function dryRun() {
     setBusy(true);
     try {
-      const result = await postSend({ dry_run: true });
+      const result = await postSend({ dry_run: true, dailyCap: cap || undefined });
       setPreview(result);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Dry run failed");
@@ -90,7 +94,7 @@ export function TodayView() {
     }
     setBusy(true);
     try {
-      const result = await postSend({ dry_run: false, confirm: true, phrase: "SEND" });
+      const result = await postSend({ dry_run: false, confirm: true, phrase: "SEND", dailyCap: cap || undefined });
       toast.success(`Ledger claimed ${result.claimedCount} send(s). Unconfirmed failures are not retried.`);
       setConfirmOpen(false);
       setPhrase("");
@@ -136,6 +140,7 @@ export function TodayView() {
         chip={`${today.leadCount} leads`}
       />
       <ShellAlerts />
+      <DailyCapInput mailboxCapacity={mailboxTotal} value={cap} />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[

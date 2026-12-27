@@ -60,6 +60,7 @@ def plan_sends(
     sent_today: dict[str, int],
     phase: RampPhase,
     reply_to: str,
+    total_daily_cap: int | None = None,
 ) -> Plan:
     claimed = _claimed_emails(leads)
     load = {box.casefold(): sent_today.get(box.casefold(), 0) for box in mailboxes}
@@ -68,6 +69,7 @@ def plan_sends(
     sends: list[PlannedSend] = []
     skips: list[Skip] = []
     held: list[str] = []
+    already_sent = sum(load.values())
 
     candidates: list[tuple[int, int, Lead, str]] = []
     for lead in leads:
@@ -81,6 +83,9 @@ def plan_sends(
         candidates.append((priority, lead.row_number, lead, touch))
 
     for _priority, _row, lead, touch in sorted(candidates, key=lambda item: (item[0], item[1])):
+        if total_daily_cap is not None and already_sent + len(sends) >= total_daily_cap:
+            held.append(lead.lead_id)
+            continue
         mailbox, problem = _mailbox_for(lead, touch, load, order, display, phase.daily_per_mailbox)
         if problem == "unknown":
             skips.append(Skip(lead.lead_id, "assigned sender is not an outreach mailbox"))
