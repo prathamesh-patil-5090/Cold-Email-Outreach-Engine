@@ -18,7 +18,7 @@ export function dash(value: string) {
 
 export function emailCheck(notes: string) {
   if (notes.includes("Email check: INVALID")) return "INVALID";
-  if (notes.includes("Email check: VALID")) return "VALID";
+  if (notes.includes("Email check: VALID") && notes.includes("mailbox exists")) return "VALID";
   return "pending";
 }
 

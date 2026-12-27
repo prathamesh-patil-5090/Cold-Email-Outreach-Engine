@@ -75,7 +75,9 @@ SEND_COLUMNS: tuple[str, ...] = ASSEMBLE_COLUMNS + (
 )
 
 VALID_MARK = "Email check: VALID"
+MAILBOX_MARK = "mailbox exists"
 INVALID_MARK = "Email check: INVALID"
+REVIEW_MARK = "Email check: REVIEW"
 
 # Day 0 is allowed from these outreach statuses. Blank is allowed only when
 # the row already has a lead id; Grok is expected to write "Queued".

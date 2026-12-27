@@ -50,7 +50,7 @@ def _queued(lead_id, email, row, sender=""):
         day8=sequence.day8,
         day14=sequence.day14,
         notes=(
-            f"Researched Nov 20; {VALID_MARK} (named inbox, mx=aspmx.l.google.com); "
+            f"Researched Nov 20; {VALID_MARK} (mailbox exists; RCPT accepted (250)); "
             f"{QA_PASS} ({sequence.variant_key})"
         ),
     )
@@ -68,6 +68,21 @@ def test_incomplete_research_is_not_a_send():
     )
     assert plan.sends == []
     assert plan.skips[0].reason == "waiting on assembled email"
+
+
+def test_mx_only_valid_note_is_not_a_send():
+    row = _queued("LEAD-057", "asha@acme.in", 20)
+    row.set_field("notes", f"Researched Nov 20; {VALID_MARK} (named inbox, mx=aspmx.l.google.com); Copy QA: PASS")
+    plan = plan_sends(
+        [row],
+        today=TODAY,
+        mailboxes=MAILBOXES,
+        sent_today={},
+        phase=PHASE,
+        reply_to="prathamesh@pratz.is-a.dev",
+    )
+    assert plan.sends == []
+    assert plan.skips[0].reason == "waiting on email verification"
 
 
 def test_rotation_skips_a_full_mailbox_and_a_duplicate():
@@ -139,6 +154,40 @@ def test_followup_uses_the_locked_sender_on_the_business_day():
     assert due.sends[0].mailbox == MAILBOXES[0]
     assert due.sends[0].subject.startswith("Re: ")
     assert due.sends[0].parent_message_id == "<day0@pratz.is-a.dev>"
+
+
+def test_two_mailboxes_send_together_without_waiting(tmp_path):
+    rows = [
+        _queued("LEAD-057", "asha@acme.in", 20, sender=MAILBOXES[0]),
+        _queued("LEAD-058", "meera@acme.in", 21, sender=MAILBOXES[1]),
+    ]
+    plan = plan_sends(
+        rows,
+        today=TODAY,
+        mailboxes=MAILBOXES,
+        sent_today={},
+        phase=PHASE,
+        reply_to="prathamesh@pratz.is-a.dev",
+    )
+    state = SendState(tmp_path / "send_state.json")
+    mailer = _Mailer()
+    clock = datetime(2026, 11, 23, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    summary = run_sends(
+        rows,
+        plan,
+        repo=_Repo(),
+        settings=load_settings(),
+        state=state,
+        mailer=mailer,
+        confirm=True,
+        max_sends=None,
+        ignore_window=True,
+        retry_unconfirmed=False,
+        now_fn=lambda: clock,
+        sleep=lambda _seconds: None,
+    )
+    assert sorted(summary.sent) == ["LEAD-057", "LEAD-058"]
+    assert len(mailer.sent) == 2
 
 
 def test_numeric_zoho_id_is_not_used_as_a_thread_header():

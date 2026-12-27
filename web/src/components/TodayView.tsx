@@ -1,24 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
 import { useShell } from "@/components/AppShell";
 import { DailyCapInput, useDailyCap } from "@/components/DailyCapInput";
 import { PageHeader } from "@/components/PageHeader";
+import { SendPipelineDialog } from "@/components/SendPipelineDialog";
 import { ShellAlerts } from "@/components/ShellAlerts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -27,11 +18,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { getToday, postSend } from "@/lib/bridge-client";
+import { getToday } from "@/lib/bridge-client";
 import { mailboxCapacity } from "@/lib/schedule";
 import { formatIst } from "@/lib/format";
-import { sendConfirmSchema } from "@/lib/validators";
-import type { SendResult, TodayStatus } from "@/types/sheet";
+import type { TodayStatus } from "@/types/sheet";
 
 function skipCount(today: TodayStatus, needle: string) {
   return today.skips.filter((skip) => skip.reason.toLowerCase().includes(needle)).length;
@@ -41,10 +31,7 @@ export function TodayView() {
   const { locked } = useShell();
   const [today, setToday] = useState<TodayStatus | null>(null);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState<SendResult | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [phrase, setPhrase] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
   const mailboxTotal = mailboxCapacity((today?.mailboxes || []).map((box) => box.dailyCap));
   const { cap } = useDailyCap(mailboxTotal);
 
@@ -74,38 +61,6 @@ export function TodayView() {
     };
   }, [cap]);
 
-  async function dryRun() {
-    setBusy(true);
-    try {
-      const result = await postSend({ dry_run: true, dailyCap: cap || undefined });
-      setPreview(result);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Dry run failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function executeSend() {
-    const parsed = sendConfirmSchema.safeParse({ phrase, confirm: true, dry_run: false });
-    if (!parsed.success) {
-      toast.error("Type SEND to confirm");
-      return;
-    }
-    setBusy(true);
-    try {
-      const result = await postSend({ dry_run: false, confirm: true, phrase: "SEND", dailyCap: cap || undefined });
-      toast.success(`Ledger claimed ${result.claimedCount} send(s). Unconfirmed failures are not retried.`);
-      setConfirmOpen(false);
-      setPhrase("");
-      await refresh();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Send failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   if (error) {
     return (
       <div className="flex flex-col gap-4">
@@ -128,7 +83,6 @@ export function TodayView() {
     );
   }
 
-  const sendBlocked = locked || today.eligibleSendCount === 0 || !today.inWindow;
   const waitingEmail = skipCount(today, "email verification");
   const waitingCopy = skipCount(today, "assembled email");
 
@@ -162,7 +116,7 @@ export function TodayView() {
         <Card>
           <CardHeader>
             <CardTitle>Window status</CardTitle>
-            <CardDescription>Asia/Kolkata, Monday–Friday 09:30–17:30</CardDescription>
+            <CardDescription>Asia/Kolkata, Monday–Friday 09:30–10:30. One mailbox waits one minute between sends. Mailboxes send in parallel.</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-3">
             <Badge variant={today.inWindow ? "default" : "secondary"}>
@@ -190,7 +144,7 @@ export function TodayView() {
         <CardHeader>
           <CardTitle>Mailbox ramp</CardTitle>
           <CardDescription>
-            Campaign start 2026-11-19 · {today.phase} · Week 1: 5/d 2/h · Week 2: 10/d 3/h · Week 3+: 16/d 4/h
+            Campaign start 2026-11-19 · {today.phase} · Week 1: 5/d · Week 2: 10/d · Week 3+: 16/d · 1 minute gap per mailbox
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -211,7 +165,7 @@ export function TodayView() {
                   <TableCell className="font-medium">{box.email}</TableCell>
                   <TableCell className="text-muted-foreground">{box.org}</TableCell>
                   <TableCell>
-                    {box.weekTier} · {box.dailyCap}/d · {box.hourlyCap}/h
+                    {box.weekTier} · {box.dailyCap}/d · 1/min
                   </TableCell>
                   <TableCell>{box.sentToday}</TableCell>
                   <TableCell>{box.sentThisHour}</TableCell>
@@ -227,79 +181,24 @@ export function TodayView() {
         <CardHeader>
           <CardTitle>Send</CardTitle>
           <CardDescription>
-            Dry-run never sends mail. Live send still needs a typed SEND and an open weekday window.
+            Verify mailboxes, write Day 0 through Day 14, then confirm the send. Live send still needs a typed SEND and an open weekday window.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
-          <Button onClick={dryRun} disabled={busy || locked}>
-            Dry-Run Send Preview
-          </Button>
-          <Button variant="destructive" disabled={busy || sendBlocked} onClick={() => setConfirmOpen(true)}>
-            Confirm Live Send...
+          <Button onClick={() => setPipelineOpen(true)} disabled={locked}>
+            Prepare and send
           </Button>
         </CardContent>
       </Card>
 
-      <Dialog open={!!preview} onOpenChange={(open) => !open && setPreview(null)}>
-        <DialogContent className="sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>Dry-run send preview</DialogTitle>
-            <DialogDescription>No mail is sent from this dialog.</DialogDescription>
-          </DialogHeader>
-          <div className="max-h-80 overflow-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Lead ID</TableHead>
-                  <TableHead>Touch</TableHead>
-                  <TableHead>Mailbox</TableHead>
-                  <TableHead>Recipient</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(preview?.plan || []).length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4}>No eligible rows in this dry run.</TableCell>
-                  </TableRow>
-                ) : (
-                  (preview?.plan || []).map((row) => (
-                    <TableRow key={`${row.leadId}-${row.touch}`}>
-                      <TableCell>{row.leadId}</TableCell>
-                      <TableCell>{row.touch}</TableCell>
-                      <TableCell>{row.mailbox}</TableCell>
-                      <TableCell>{row.toEmail}</TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-            <div className="mt-3 space-y-1 text-sm text-muted-foreground">
-              {(preview?.skippedDuplicates || []).map((row) => (
-                <p key={row.leadId}>
-                  {row.leadId}: {row.reason}
-                </p>
-              ))}
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Confirm live send</DialogTitle>
-            <DialogDescription>
-              {today.eligibleSendCount} row(s). Window {today.inWindow ? "open" : "closed"}. Type SEND to enable Execute Send.
-            </DialogDescription>
-          </DialogHeader>
-          <Input value={phrase} onChange={(event) => setPhrase(event.target.value)} placeholder="SEND" />
-          <DialogFooter>
-            <Button variant="destructive" disabled={phrase !== "SEND" || busy} onClick={executeSend}>
-              Execute Send
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SendPipelineDialog
+        open={pipelineOpen}
+        onOpenChange={setPipelineOpen}
+        today={today}
+        cap={cap}
+        locked={locked}
+        onChanged={refresh}
+      />
     </div>
   );
 }

@@ -15,9 +15,9 @@ The sheet is allowed to be empty. If the `Lead ID` header or a later column is n
 | G and T, email check note | `outreach verify` |
 | C, D, Q, R, S after a send | `outreach send --confirm` |
 
-Verification uses [python-email-validator](https://github.com/JoshData/python-email-validator) for syntax and MX, plus `config/disposable_domains.txt`. There is no separate verified column. A pass is stored as `Email check: VALID` in Notes. A hard failure sets Outreach Status to `Invalid Email`. Rows with no email yet are left alone.
+Verification calls the mailbox API in `EMAIL_VERIFY_URL`, plus `config/disposable_domains.txt`. There is no separate verified column. Only a mailbox that exists is stored as `Email check: VALID (mailbox exists; …)` in Notes. A missing mailbox, a catch-all domain, or any other unconfirmed result sets Outreach Status to `Invalid Email`. An older `Email check: VALID` note that only recorded an MX host stays off the send queue until Verify confirms the mailbox. Rows with no email yet are left alone.
 
-Day 0 through Day 14 are the same copy as `LEAD-002` onward. Subject is `Question about {Company}'s {topic}`. Follow-ups go out after 4, then 4, then 6 business days, which is the gap already on the tracker (19 Nov → 25 Nov, 20 Nov → 26 Nov). Weekends are skipped. Sends only run Monday–Friday, 09:30–17:30 Asia/Kolkata.
+Day 0 through Day 14 are the same copy as `LEAD-002` onward. Subject is `Question about {Company}'s {topic}`. Follow-ups go out after 4, then 4, then 6 business days, which is the gap already on the tracker (19 Nov → 25 Nov, 20 Nov → 26 Nov). Weekends are skipped. Sends only run Monday–Friday, 09:30–10:30 Asia/Kolkata. Each mailbox waits one minute between sends. Different mailboxes send in parallel.
 
 ## Setup
 
@@ -100,12 +100,12 @@ outreach assemble        # fill L–P with a rotating template variant + copy QA
 outreach check           # re-QA assembled copy; mark bad rows Needs Review
 outreach sync-db         # upsert sheet rows into Postgres
 outreach send            # dry-run of today's queue
-outreach send --confirm  # send during the window, then wait out the per-mailbox jitter
+outreach send --confirm  # send during the window, one minute apart on each mailbox
 outreach run             # verify, assemble, check, then print the send plan
 outreach run --confirm   # verify, assemble, check, and send
 ```
 
-`pnpm dev` from the repo root starts both. `outreach ui` starts only the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today shows the dry-run plan. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
+`pnpm dev` from the repo root starts both. `outreach ui` starts only the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today opens one Prepare and send dialog: verify mailboxes, write Day 0 through Day 14, then confirm. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
 
 `outreach find` opens Brave, searches Maharashtra, Gujarat, and Bengaluru manufacturers, and drops anyone already on this tracker or the earlier Client Leads sheet. It reads the company's contact, about, team, and brochure pages first. A personal address printed on that site wins. A shared inbox printed under a named person is next. A personal address that shows up only on a directory is noted and not used. The finder never invents a `firstname@domain` address. `--write` appends the rows. Subject and the four emails stay blank.
 
@@ -117,11 +117,11 @@ A send is written to `data/send_state.json` before SMTP returns is treated as un
 
 ## Caps
 
-| Phase | Per mailbox / day | Per mailbox / hour | Gap between sends |
-| --- | --- | --- | --- |
-| Days 1–7 from 2026-11-19 | 5 | 2 | 25–45 min |
-| Days 8–14 | 10 | 3 | 15–25 min |
-| Day 15+ | 16 | 4 | 8–18 min |
+| Phase | Per mailbox / day | Gap on one mailbox |
+| --- | --- | --- |
+| Days 1–7 from 2026-11-19 | 5 | 1 minute |
+| Days 8–14 | 10 | 1 minute |
+| Day 15+ | 16 | 1 minute |
 
 The daily count includes rows already marked sent today, so a second run does not add another 35 on top of a batch that already went out.
 

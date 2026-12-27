@@ -1,19 +1,26 @@
-"""Syntax, MX, and disposable-domain checks via python-email-validator.
+"""Mailbox checks via the verify API.
 
 There is no Email_Verified column on the tracker. Results are written into
-Notes, and a hard failure moves Outreach Status to "Invalid Email". A blank
-email is left alone so a row the Grok bot has not finished is not rejected.
+Notes. Only a mailbox that exists is valid. A missing mailbox, a catch-all
+domain, or any other unconfirmed result moves Outreach Status to
+"Invalid Email". A blank email is left alone so a row the Grok bot has not
+finished is not rejected.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from email_validator import EmailNotValidError, caching_resolver, validate_email
-
-from outreach.columns import DAY0_STATUSES, INVALID_MARK, VALID_MARK
+from outreach.columns import DAY0_STATUSES, INVALID_MARK, MAILBOX_MARK, REVIEW_MARK, VALID_MARK
 from outreach.models import Lead
+
+VERIFY_URL = "http://129.121.94.173:8091/v1/verify"
+VERIFY_BATCH = 20
 
 GENERIC_LOCALS = {
     "accounts",
@@ -35,15 +42,13 @@ GENERIC_LOCALS = {
 
 OWN_DOMAINS = {"pratz.is-a.dev", "prathameshpatil.is-a.dev"}
 
-RETRYABLE_SNIPPETS = ("timed out", "timeout", "temporary", "try again", "servfail")
-
-
 @dataclass(frozen=True)
 class VerificationResult:
     ok: bool
     normalized: str
     detail: str
     retryable: bool = False
+    review: bool = False
 
 
 @dataclass
@@ -51,6 +56,7 @@ class VerifySummary:
     checked: list[str]
     valid: list[str]
     invalid: list[str]
+    review: list[str]
     retryable: list[tuple[str, str]]
     waiting: int
 
@@ -74,17 +80,36 @@ def clean_email(value: str) -> str:
     return text.strip().strip("<>").strip()
 
 
+def mailbox_confirmed(notes: str) -> bool:
+    return VALID_MARK in notes and MAILBOX_MARK in notes and INVALID_MARK not in notes and REVIEW_MARK not in notes
+
+
 def needs_verification(lead: Lead) -> bool:
     email = clean_email(lead.text("email"))
     if not email:
         return False
     status = lead.status_key
-    if status not in DAY0_STATUSES and status != "":
-        return False
     notes = lead.text("notes")
-    if VALID_MARK in notes or INVALID_MARK in notes:
+    review_hold = status == "needs review" and REVIEW_MARK in notes
+    if status not in DAY0_STATUSES and status != "" and not review_hold:
+        return False
+    if INVALID_MARK in notes:
+        return False
+    if mailbox_confirmed(notes):
         return False
     return True
+
+
+def local_reject(email: str, disposable: set[str]) -> VerificationResult | None:
+    address = clean_email(email)
+    if "@" not in address:
+        return VerificationResult(False, address, "not an email address", retryable=False)
+    domain = address.rsplit("@", 1)[1].casefold().rstrip(".")
+    if domain in OWN_DOMAINS:
+        return VerificationResult(False, address, "address is on an outreach domain", retryable=False)
+    if domain in disposable:
+        return VerificationResult(False, address, f"disposable domain {domain}", retryable=False)
+    return None
 
 
 def check_email(
@@ -92,39 +117,15 @@ def check_email(
     *,
     disposable: set[str],
     resolver=None,
-    validator=validate_email,
+    verifier=None,
 ) -> VerificationResult:
-    address = clean_email(email)
-    if "@" not in address:
-        try:
-            validator(address, check_deliverability=False, allow_smtputf8=False)
-        except EmailNotValidError as exc:
-            return VerificationResult(False, address, str(exc), retryable=False)
-        return VerificationResult(False, address, "not an email address", retryable=False)
-
-    domain = address.rsplit("@", 1)[1].casefold().rstrip(".")
-    local = address.split("@", 1)[0].casefold()
-    if domain in OWN_DOMAINS:
-        return VerificationResult(False, address, "address is on an outreach domain", retryable=False)
-    if domain in disposable:
-        return VerificationResult(False, address, f"disposable domain {domain}", retryable=False)
-
-    try:
-        info = validator(
-            address,
-            check_deliverability=True,
-            allow_smtputf8=False,
-            dns_resolver=resolver,
-        )
-    except EmailNotValidError as exc:
-        message = str(exc)
-        retryable = any(snippet in message.casefold() for snippet in RETRYABLE_SNIPPETS)
-        return VerificationResult(False, address, message, retryable=retryable)
-
-    mx_host = _mx_host(info)
-    kind = f"generic {local}@" if local in GENERIC_LOCALS else "named inbox"
-    detail = f"{kind}, mx={mx_host}" if mx_host else kind
-    return VerificationResult(True, info.normalized, detail, retryable=False)
+    rejected = local_reject(email, disposable)
+    if rejected:
+        return rejected
+    found = (verifier or verify_mailboxes)([clean_email(email)])
+    return found.get(clean_email(email).casefold()) or VerificationResult(
+        False, clean_email(email), "verify API returned no result", retryable=True
+    )
 
 
 def apply_verification(lead: Lead, result: VerificationResult) -> None:
@@ -133,10 +134,20 @@ def apply_verification(lead: Lead, result: VerificationResult) -> None:
     if result.ok:
         if result.normalized and result.normalized != lead.text("email"):
             lead.set_field("email", result.normalized)
-        lead.set_field("notes", _append(lead.text("notes"), f"{VALID_MARK} ({result.detail})"))
+        lead.set_field(
+            "notes",
+            _append(lead.text("notes"), f"{VALID_MARK} ({MAILBOX_MARK}; {result.detail})"),
+        )
+        if lead.status_key == "needs review" and "Copy QA: FAIL" not in lead.text("notes"):
+            lead.set_field("outreach_status", "Queued")
+        return
+    if result.review:
+        lead.set_field("notes", _append(lead.text("notes"), f"{REVIEW_MARK} ({result.detail})"))
+        if lead.status_key in DAY0_STATUSES or lead.status_key == "":
+            lead.set_field("outreach_status", "Needs Review")
         return
     lead.set_field("notes", _append(lead.text("notes"), f"{INVALID_MARK} ({result.detail})"))
-    if lead.status_key in DAY0_STATUSES or lead.status_key == "":
+    if lead.status_key in DAY0_STATUSES or lead.status_key in {"", "needs review"}:
         lead.set_field("outreach_status", "Invalid Email")
 
 
@@ -145,8 +156,10 @@ def verify_leads(
     *,
     disposable: set[str],
     resolver=None,
+    verifier=None,
 ) -> VerifySummary:
-    summary = VerifySummary(checked=[], valid=[], invalid=[], retryable=[], waiting=0)
+    summary = VerifySummary(checked=[], valid=[], invalid=[], review=[], retryable=[], waiting=0)
+    pending: list[Lead] = []
     for lead in leads:
         if not needs_verification(lead):
             if lead.lead_id and not clean_email(lead.text("email")) and (
@@ -154,31 +167,93 @@ def verify_leads(
             ):
                 summary.waiting += 1
             continue
-        result = check_email(lead.text("email"), disposable=disposable, resolver=resolver)
+        rejected = local_reject(lead.text("email"), disposable)
         summary.checked.append(lead.lead_id)
-        if result.retryable:
-            summary.retryable.append((lead.lead_id, result.detail))
-            continue
-        apply_verification(lead, result)
-        if result.ok:
-            summary.valid.append(lead.lead_id)
-        else:
+        if rejected:
+            apply_verification(lead, rejected)
             summary.invalid.append(lead.lead_id)
+            continue
+        pending.append(lead)
+
+    lookup = verifier or verify_mailboxes
+    for start in range(0, len(pending), VERIFY_BATCH):
+        batch = pending[start : start + VERIFY_BATCH]
+        try:
+            found = lookup([clean_email(lead.text("email")) for lead in batch])
+        except Exception as exc:
+            for lead in batch:
+                summary.retryable.append((lead.lead_id, str(exc)))
+            continue
+        for lead in batch:
+            address = clean_email(lead.text("email"))
+            result = found.get(address.casefold())
+            if result is None:
+                summary.retryable.append((lead.lead_id, "verify API returned no result"))
+                continue
+            if result.retryable:
+                summary.retryable.append((lead.lead_id, result.detail))
+                continue
+            apply_verification(lead, result)
+            if result.ok:
+                summary.valid.append(lead.lead_id)
+            elif result.review:
+                summary.review.append(lead.lead_id)
+            else:
+                summary.invalid.append(lead.lead_id)
     return summary
 
 
+def verify_mailboxes(emails: list[str]) -> dict[str, VerificationResult]:
+    from dotenv import load_dotenv
+
+    from outreach.config import project_root
+
+    load_dotenv(project_root() / ".env")
+    token = os.environ.get("EMAIL_VERIFY_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("EMAIL_VERIFY_TOKEN is not set.")
+    url = os.environ.get("EMAIL_VERIFY_URL", VERIFY_URL).strip() or VERIFY_URL
+    payload = json.dumps({"emails": ",".join(emails)}).encode()
+    request = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            body = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"verify API HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"verify API unreachable: {exc.reason}") from exc
+
+    found: dict[str, VerificationResult] = {}
+    for item in body.get("results") or []:
+        email = clean_email(str(item.get("email") or ""))
+        if not email:
+            continue
+        found[email.casefold()] = result_from_api(item)
+    return found
+
+
+def result_from_api(item: dict) -> VerificationResult:
+    email = clean_email(str(item.get("email") or ""))
+    normalized = clean_email(str(item.get("normalized") or email))
+    detail = str(item.get("mailbox_detail") or item.get("error") or item.get("mailbox_status") or "no detail")
+    status = str(item.get("mailbox_status") or "").casefold()
+    if item.get("valid") is not True:
+        return VerificationResult(False, normalized or email, detail, retryable=False)
+    if item.get("mailbox_exists") is True and status != "catch_all":
+        return VerificationResult(True, normalized or email, detail, retryable=False)
+    return VerificationResult(False, normalized or email, detail, retryable=False)
+
+
 def default_resolver():
-    return caching_resolver(timeout=10)
-
-
-def _mx_host(info: object) -> str:
-    records = getattr(info, "mx", None) or []
-    if not records:
-        return ""
-    first = records[0]
-    if isinstance(first, (tuple, list)) and len(first) >= 2:
-        return str(first[1]).rstrip(".")
-    return str(first).rstrip(".")
+    return None
 
 
 def _append(existing: str, clause: str) -> str:

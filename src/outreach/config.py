@@ -135,7 +135,7 @@ def load_settings(root: Path | None = None) -> Settings:
         campaign_start=date.fromisoformat(str(raw["campaign_start"])),
         business_hours=BusinessHours(
             start=_parse_time(str(hours.get("start", "09:30"))),
-            end=_parse_time(str(hours.get("end", "17:30"))),
+            end=_parse_time(str(hours.get("end", "10:30"))),
         ),
         reply_to=reply_to,
         smtp_host=os.environ.get("SMTP_HOST", smtp.get("host", "smtp.zoho.in")).strip(),

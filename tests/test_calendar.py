@@ -19,6 +19,8 @@ def test_window_is_weekday_daytime_in_kolkata():
     zone = ZoneInfo("Asia/Kolkata")
     hours = load_settings().business_hours
     assert in_send_window(datetime(2026, 11, 20, 10, 0, tzinfo=zone), hours.start, hours.end)
+    assert in_send_window(datetime(2026, 11, 20, 10, 29, tzinfo=zone), hours.start, hours.end)
+    assert not in_send_window(datetime(2026, 11, 20, 10, 30, tzinfo=zone), hours.start, hours.end)
     assert not in_send_window(datetime(2026, 11, 20, 21, 53, tzinfo=zone), hours.start, hours.end)
     assert not in_send_window(datetime(2026, 11, 21, 10, 0, tzinfo=zone), hours.start, hours.end)
     assert not in_send_window(datetime(2026, 11, 20, 9, 29, tzinfo=zone), hours.start, hours.end)

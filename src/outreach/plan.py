@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from outreach.calendar import add_business_days
-from outreach.columns import DAY0_STATUSES, STOP_PREFIXES, VALID_MARK
+from outreach.columns import DAY0_STATUSES, INVALID_MARK, MAILBOX_MARK, REVIEW_MARK, STOP_PREFIXES, VALID_MARK
 from outreach.config import RampPhase
 from outreach.models import Lead
 from outreach.qa import QA_FAIL, QA_PASS, NEEDS_REVIEW, check_lead_copy
@@ -172,7 +172,13 @@ def _classify_day0(lead: Lead, claimed: dict[str, str]) -> tuple[int, str] | Ski
     owner = claimed.get(email)
     if owner and owner != lead.lead_id:
         return Skip(lead.lead_id, f"duplicate of {owner}")
-    if VALID_MARK not in lead.text("notes"):
+    notes = lead.text("notes")
+    if (
+        VALID_MARK not in notes
+        or MAILBOX_MARK not in notes
+        or INVALID_MARK in notes
+        or REVIEW_MARK in notes
+    ):
         return Skip(lead.lead_id, "waiting on email verification")
     if QA_PASS not in lead.text("notes"):
         qa = check_lead_copy(lead)

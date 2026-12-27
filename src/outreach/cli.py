@@ -121,7 +121,7 @@ def _send_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--confirm", action="store_true", help="Actually send. Without this, print the plan only")
     parser.add_argument("--once", action="store_true", help="Send at most one email")
     parser.add_argument("--max-sends", type=int, default=None)
-    parser.add_argument("--ignore-window", action="store_true", help="Allow sends outside 09:30–17:30 IST weekdays")
+    parser.add_argument("--ignore-window", action="store_true", help="Allow sends outside 09:30–10:30 IST weekdays")
     parser.add_argument("--retry-unconfirmed", action="store_true", help="Retry a touch whose SMTP result was never confirmed")
 
 
@@ -194,6 +194,7 @@ def _verify(data: SheetData, repo, settings) -> int:
     print(f"Checked {len(summary.checked)}.")
     print(f"Valid {len(summary.valid)}: {', '.join(summary.valid) or '-'}")
     print(f"Invalid {len(summary.invalid)}: {', '.join(summary.invalid) or '-'}")
+    print(f"Needs Review {len(summary.review)}: {', '.join(summary.review) or '-'}")
     if summary.retryable:
         print("DNS retry later:")
         for lead_id, detail in summary.retryable:
@@ -305,7 +306,7 @@ def _send(data: SheetData, repo, settings, args) -> int:
         print("Dry run. Re-run with --confirm to send during the window.")
         return 0
     if not window and not args.ignore_window:
-        print("Outside the send window (Mon–Fri 09:30–17:30 Asia/Kolkata). Nothing was sent.")
+        print("Outside the send window (Mon–Fri 09:30–10:30 Asia/Kolkata). Nothing was sent.")
         return 0
     if plan.sends:
         missing = []
@@ -392,8 +393,8 @@ def _status(data: SheetData) -> str:
 def _format_plan(plan, *, phase, today, window_open: bool) -> str:
     lines = [
         f"{today.isoformat()}  {phase.name}  "
-        f"{phase.daily_per_mailbox}/mailbox/day, {phase.hourly_per_mailbox}/hour, "
-        f"jitter {phase.jitter_min_seconds // 60}–{phase.jitter_max_seconds // 60} min. "
+        f"{phase.daily_per_mailbox}/mailbox/day, 1 minute gap per mailbox, "
+        f"mailboxes in parallel. "
         f"Window open: {'yes' if window_open else 'no'}.",
         f"Ready to send: {len(plan.sends)}",
     ]

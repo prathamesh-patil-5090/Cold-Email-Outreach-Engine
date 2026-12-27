@@ -1,6 +1,6 @@
 from outreach.assemble import assemble_leads
 from outreach.columns import VALID_MARK
-from outreach.verify import apply_verification, check_email, load_disposable_domains, verify_leads
+from outreach.verify import apply_verification, check_email, load_disposable_domains, result_from_api, verify_leads
 from outreach.verify import VerificationResult
 
 from tests.test_sheet_grid import lead
@@ -31,6 +31,7 @@ def test_valid_result_is_stored_in_notes_not_a_new_column():
     )
     assert row.text("email") == "asha@acme.in"
     assert VALID_MARK in row.text("notes")
+    assert "mailbox exists" in row.text("notes")
     assert row.status == "Queued"
     assert "email_verified" not in row.values
 
@@ -60,6 +61,78 @@ def test_sent_rows_are_not_rechecked():
     summary = verify_leads([row], disposable=set())
     assert summary.checked == []
     assert row.status == "Sent - Day 0"
+
+
+def test_mailbox_api_results_map_to_valid_or_invalid():
+    exists = result_from_api(
+        {
+            "email": "asha@acme.in",
+            "valid": True,
+            "normalized": "asha@acme.in",
+            "mailbox_exists": True,
+            "mailbox_detail": "RCPT accepted (250)",
+        }
+    )
+    missing = result_from_api(
+        {
+            "email": "nobody@acme.in",
+            "valid": True,
+            "normalized": "nobody@acme.in",
+            "mailbox_exists": False,
+            "mailbox_detail": "RCPT rejected (550)",
+        }
+    )
+    catch_all = result_from_api(
+        {
+            "email": "team@acme.in",
+            "valid": True,
+            "normalized": "team@acme.in",
+            "mailbox_exists": None,
+            "mailbox_status": "catch_all",
+            "mailbox_detail": "Domain accepts arbitrary addresses",
+        }
+    )
+    assert exists.ok
+    assert not missing.ok
+    assert not catch_all.ok
+
+    row = lead(lead_id="LEAD-062", outreach_status="Queued", email="team@acme.in")
+    apply_verification(row, catch_all)
+    assert row.status == "Invalid Email"
+    assert "Email check: INVALID" in row.text("notes")
+
+
+def test_verify_leads_uses_the_mailbox_lookup():
+    row = lead(lead_id="LEAD-063", outreach_status="Queued", email="asha@acme.in")
+
+    def lookup(emails):
+        assert emails == ["asha@acme.in"]
+        return {
+            "asha@acme.in": VerificationResult(True, "asha@acme.in", "RCPT accepted (250)"),
+        }
+
+    summary = verify_leads([row], disposable=set(), verifier=lookup)
+    assert summary.valid == ["LEAD-063"]
+    assert row.status == "Queued"
+    assert "Email check: VALID" in row.text("notes")
+    assert "mailbox exists" in row.text("notes")
+
+
+def test_old_mx_valid_note_is_checked_again():
+    row = lead(
+        lead_id="LEAD-057",
+        outreach_status="Queued",
+        email="asha@acme.in",
+        notes="Email check: VALID (named inbox, mx=aspmx.l.google.com)",
+    )
+
+    def lookup(emails):
+        return {"asha@acme.in": VerificationResult(False, "asha@acme.in", "Domain accepts arbitrary addresses")}
+
+    summary = verify_leads([row], disposable=set(), verifier=lookup)
+    assert summary.invalid == ["LEAD-057"]
+    assert row.status == "Invalid Email"
+    assert "Email check: INVALID" in row.text("notes")
 
 
 def test_assemble_waits_until_research_fields_exist_and_does_not_overwrite():

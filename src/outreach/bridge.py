@@ -311,7 +311,10 @@ def run_verify(body: dict) -> dict:
             updated += 1
         elif wanted and lead.lead_id in wanted and lead.text("notes") == before.get(lead.lead_id):
             skipped += 1
-    notes.append(f"Checked {len(summary.checked)}. Valid {len(summary.valid)}. Invalid {len(summary.invalid)}.")
+    notes.append(
+        f"Checked {len(summary.checked)}. Valid {len(summary.valid)}. "
+        f"Invalid {len(summary.invalid)}. Needs Review {len(summary.review)}."
+    )
     notes.extend(f"{lead_id}: {detail}" for lead_id, detail in summary.retryable)
     return {"ok": True, "updatedCount": updated, "skippedCount": skipped, "notes": notes}
 
