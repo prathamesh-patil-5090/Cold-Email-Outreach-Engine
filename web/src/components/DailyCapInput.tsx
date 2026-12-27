@@ -4,25 +4,28 @@ import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { parseDailyCap, readDailyCap, subscribeDailyCap, writeDailyCap } from "@/lib/daily-cap";
 
-export function useDailyCap(fallback: number) {
+export function useDailyCap(fallback: number, campaign = "india") {
   const [stored, setStored] = useState<number | null>(null);
 
   useEffect(() => {
-    const sync = () => setStored(readDailyCap());
+    const sync = () => setStored(readDailyCap(campaign));
     sync();
     return subscribeDailyCap(sync);
-  }, []);
+  }, [campaign]);
 
-  const cap = stored ?? (fallback > 0 ? fallback : 0);
+  const raw = stored ?? (fallback > 0 ? fallback : 0);
+  const cap = fallback > 0 ? Math.min(raw, fallback) : raw;
   return { cap, stored, ready: stored !== null || fallback > 0 };
 }
 
 export function DailyCapInput({
   mailboxCapacity,
   value,
+  campaign = "india",
 }: {
   mailboxCapacity: number;
   value: number;
+  campaign?: string;
 }) {
   const [draft, setDraft] = useState(value > 0 ? String(value) : "");
 
@@ -30,14 +33,19 @@ export function DailyCapInput({
     setDraft(value > 0 ? String(value) : "");
   }, [value]);
 
+  function clamp(cap: number) {
+    return mailboxCapacity > 0 ? Math.min(cap, mailboxCapacity) : cap;
+  }
+
   function commit(raw: string) {
     const parsed = parseDailyCap(raw);
     if (parsed === null) {
       setDraft(value > 0 ? String(value) : "");
       return;
     }
-    writeDailyCap(parsed);
-    setDraft(String(parsed));
+    const next = clamp(parsed);
+    writeDailyCap(next, campaign);
+    setDraft(String(next));
   }
 
   return (
@@ -54,7 +62,7 @@ export function DailyCapInput({
           const next = event.target.value;
           setDraft(next);
           const parsed = parseDailyCap(next);
-          if (parsed !== null) writeDailyCap(parsed);
+          if (parsed !== null) writeDailyCap(clamp(parsed), campaign);
         }}
         onBlur={() => commit(draft)}
         onKeyDown={(event) => {
@@ -64,8 +72,8 @@ export function DailyCapInput({
         }}
       />
       <span className="text-muted-foreground">
-        Total emails per day
-        {mailboxCapacity ? ` · mailbox ramp allows ${mailboxCapacity}` : ""}
+        Emails per mailbox per day
+        {mailboxCapacity ? ` · ramp allows ${mailboxCapacity}` : ""}
       </span>
     </label>
   );

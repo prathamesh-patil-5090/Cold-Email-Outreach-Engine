@@ -47,6 +47,7 @@ def find_prospects(
     limit: int = 5,
     headless: bool = False,
     queries: tuple[str, ...] | None = None,
+    region: str = "india",
 ) -> list[Prospect]:
     executable = os.environ.get("BRAVE_EXECUTABLE", DEFAULT_BRAVE).strip()
     if not Path(executable).is_file():
@@ -58,7 +59,9 @@ def find_prospects(
     except ImportError as exc:
         raise ConfigError("Playwright is not installed. Run: pip install -e '.[zoho]'") from exc
 
-    wanted = queries or QUERIES
+    from outreach.discover import INTERNATIONAL_QUERIES
+
+    wanted = queries or (INTERNATIONAL_QUERIES if region == "international" else QUERIES)
     prospects: list[Prospect] = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable, headless=headless)
@@ -72,14 +75,14 @@ def find_prospects(
             if home is None:
                 print(f"  drop {host}: homepage did not load")
                 continue
-            prospect, reason = consider_site(home, extras, seen, today=today)
+            prospect, reason = consider_site(home, extras, seen, today=today, region=region)
             if prospect is None:
                 print(f"  drop {host}: {reason}")
                 continue
             if prospect.email_kind != "personal":
                 hunted = _hunt_printed_emails(page, prospect, host, [home, *extras])
                 if hunted:
-                    prospect, reason = consider_site(home, extras + hunted, seen, today=today)
+                    prospect, reason = consider_site(home, extras + hunted, seen, today=today, region=region)
                     if prospect is None:
                         print(f"  drop {host}: {reason}")
                         continue

@@ -35,6 +35,7 @@ WAITING = (
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="outreach", description="Outreach Tracker verify, assemble, and send.")
+    parser.add_argument("--campaign", choices=("india", "international"), default="india")
     sub = parser.add_subparsers(dest="command", required=True)
 
     ui = sub.add_parser("ui", help="Start the JSON bridge on 127.0.0.1:8765 for the Next.js UI")
@@ -65,14 +66,15 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        settings = load_settings()
+        settings = load_settings(campaign=args.campaign)
     except ConfigError as exc:
         print(exc)
         return 2
 
     if args.command == "prompt":
         today = today_in(ZoneInfo(settings.timezone))
-        text = (settings.root / "prompts" / "grok_discovery.txt").read_text()
+        prompt_name = "grok_discovery_international.txt" if settings.campaign == "international" else "grok_discovery.txt"
+        text = (settings.root / "prompts" / prompt_name).read_text()
         print(text.replace("{{today}}", f"{today.strftime('%b')} {today.day}, {today.year}"))
         return 0
     if args.command == "ui":
@@ -149,6 +151,7 @@ def _find(data: SheetData, repo, settings, args) -> int:
             today=today,
             limit=max(1, args.limit),
             headless=bool(args.headless),
+            region=settings.find_region,
         )
     except ConfigError as exc:
         print(exc)
@@ -210,7 +213,11 @@ def _verify(data: SheetData, repo, settings) -> int:
 def _assemble(data: SheetData, repo, settings=None, force: bool = False) -> int:
     if not _guard(data, ASSEMBLE_COLUMNS):
         return 0
-    summary = assemble_leads(data.leads, force=force)
+    summary = assemble_leads(
+        data.leads,
+        force=force,
+        signature_site=(settings.signature_site if settings is not None else "pratz.is-a.dev"),
+    )
     for lead in data.leads:
         if lead.dirty:
             repo.save(lead)
@@ -291,7 +298,7 @@ def _send(data: SheetData, repo, settings, args) -> int:
     now = datetime.now(zone)
     today = now.date()
     phase = settings.phase_for(today)
-    state = SendState.load(settings.root / "data" / "send_state.json")
+    state = SendState.load(settings.send_state_path)
     plan = plan_sends(
         data.leads,
         today=today,

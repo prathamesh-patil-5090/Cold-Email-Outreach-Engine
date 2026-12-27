@@ -65,6 +65,14 @@ class Settings:
     ramp: tuple[RampPhase, ...]
     mailboxes: tuple[Mailbox, ...]
     root: Path
+    campaign: str = "india"
+    signature_site: str = "pratz.is-a.dev"
+    send_state_name: str = "send_state.json"
+    find_region: str = "india"
+
+    @property
+    def send_state_path(self) -> Path:
+        return self.root / "data" / self.send_state_name
 
     def phase_for(self, today: date) -> RampPhase:
         day_number = (today - self.campaign_start).days + 1
@@ -91,28 +99,64 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def load_settings(root: Path | None = None) -> Settings:
+def load_settings(root: Path | None = None, campaign: str = "india") -> Settings:
     root = root or project_root()
     load_dotenv(root / ".env")
     path = root / "config" / "settings.yaml"
     if not path.is_file():
         raise ConfigError(f"Missing {path}")
     raw = yaml.safe_load(path.read_text()) or {}
+    wanted = (campaign or "india").strip().casefold()
+    if wanted not in {"india", "international"}:
+        raise ConfigError("Campaign must be india or international.")
     hours = raw.get("business_hours") or {}
     smtp = raw.get("smtp") or {}
+    international = raw.get("international") or {}
+    if wanted == "international":
+        mailbox_rows = international.get("mailboxes") or []
+        expected = 15
+        spreadsheet_id = str(international.get("spreadsheet_id") or "").strip()
+        prior: list = []
+        campaign_start = str(international.get("campaign_start") or raw["campaign_start"])
+        reply_default = str(international.get("reply_to") or "").strip()
+        signature_site = str(international.get("signature_site") or "pratzglobal.is-a.dev").strip()
+        send_state_name = "send_state_international.json"
+        find_region = "international"
+        reply_env = os.environ.get("INTERNATIONAL_REPLY_TO", reply_default).strip()
+        worksheet = str(international.get("worksheet") or raw.get("worksheet", "Outreach Tracker")).strip()
+    else:
+        mailbox_rows = raw.get("mailboxes") or []
+        expected = 7
+        spreadsheet_id = os.environ.get("SPREADSHEET_ID", raw["spreadsheet_id"]).strip()
+        prior = raw.get("prior_spreadsheet_ids") or []
+        campaign_start = str(raw["campaign_start"])
+        reply_default = str(raw.get("reply_to") or "")
+        signature_site = "pratz.is-a.dev"
+        send_state_name = "send_state.json"
+        find_region = "india"
+        reply_env = os.environ.get("REPLY_TO", reply_default).strip()
+        worksheet = os.environ.get("WORKSHEET_NAME", raw.get("worksheet", "Outreach Tracker")).strip()
     mailboxes = tuple(
         Mailbox(
             email=item["email"].strip(),
             display_name=item.get("display_name", "Prathamesh Patil").strip(),
             password_env=item["password_env"].strip(),
         )
-        for item in raw.get("mailboxes") or []
+        for item in mailbox_rows
     )
-    if len(mailboxes) != 7:
-        raise ConfigError(f"Expected 7 outreach mailboxes, found {len(mailboxes)}.")
-    reply_to = os.environ.get("REPLY_TO", raw.get("reply_to", "")).strip()
-    if any(box.email.casefold() == reply_to.casefold() for box in mailboxes):
-        raise ConfigError("The reply inbox must not be one of the outreach mailboxes.")
+    if len(mailboxes) != expected:
+        raise ConfigError(f"Expected {expected} {wanted} outreach mailboxes, found {len(mailboxes)}.")
+    if not spreadsheet_id:
+        raise ConfigError(f"Missing spreadsheet id for the {wanted} campaign.")
+    reply_to = reply_env
+    mailbox_emails = {box.email.casefold() for box in mailboxes}
+    if wanted == "india":
+        if reply_to.casefold() in mailbox_emails:
+            raise ConfigError("The reply inbox must not be one of the outreach mailboxes.")
+        if "prathamesh@pratz.is-a.dev" in mailbox_emails:
+            raise ConfigError("An admin reply inbox must not be one of the outreach mailboxes.")
+    elif "prathamesh@pratz.is-a.dev" in mailbox_emails:
+        raise ConfigError("The India reply inbox must not be one of the international outreach mailboxes.")
     ramp = tuple(
         RampPhase(
             name=item["name"],
@@ -126,13 +170,12 @@ def load_settings(root: Path | None = None) -> Settings:
     )
     if not ramp:
         raise ConfigError("Ramp schedule is empty.")
-    prior = raw.get("prior_spreadsheet_ids") or []
     return Settings(
-        spreadsheet_id=os.environ.get("SPREADSHEET_ID", raw["spreadsheet_id"]).strip(),
+        spreadsheet_id=spreadsheet_id,
         prior_spreadsheet_ids=tuple(str(item).strip() for item in prior if str(item).strip()),
-        worksheet=os.environ.get("WORKSHEET_NAME", raw.get("worksheet", "Outreach Tracker")).strip(),
+        worksheet=worksheet,
         timezone=raw.get("timezone", "Asia/Kolkata"),
-        campaign_start=date.fromisoformat(str(raw["campaign_start"])),
+        campaign_start=date.fromisoformat(campaign_start),
         business_hours=BusinessHours(
             start=_parse_time(str(hours.get("start", "09:30"))),
             end=_parse_time(str(hours.get("end", "10:30"))),
@@ -143,6 +186,10 @@ def load_settings(root: Path | None = None) -> Settings:
         ramp=ramp,
         mailboxes=mailboxes,
         root=root,
+        campaign=wanted,
+        signature_site=signature_site,
+        send_state_name=send_state_name,
+        find_region=find_region,
     )
 
 

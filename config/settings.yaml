@@ -62,3 +62,61 @@ mailboxes:
   - email: p.patil@prathameshpatil.is-a.dev
     display_name: Prathamesh Patil
     password_env: ZOHO_APP_PASSWORD_PP_P_PATIL
+
+# International client outreach. Same ramp and send window as India.
+# The three prathamesh@ admin inboxes also send. Reply-To stays prathamesh@pratzglobal.is-a.dev.
+international:
+  # The dedicated file 1Nc5jxW_uBVtSDIvrqilzSqHm4K6eIUkvlcXPr6yaW1k is not shared
+  # with the service account yet. Until it is, International uses this already
+  # shared test spreadsheet and its own tab so India rows stay untouched.
+  spreadsheet_id: "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc"
+  worksheet: "International Tracker"
+  campaign_start: "2026-12-28"
+  reply_to: "prathamesh@pratzglobal.is-a.dev"
+  signature_site: "pratzglobal.is-a.dev"
+  mailboxes:
+    - email: prathamesh@pratzglobal.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_GLOBAL_PRATHAMESH
+    - email: pratham.patil@pratzglobal.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_GLOBAL_PRATHAM_PATIL
+    - email: prathamesh.patil@pratzglobal.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_GLOBAL_PRATHAMESH_PATIL
+    - email: prathameshpatil@pratzglobal.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_GLOBAL_PRATHAMESHPATIL
+    - email: prathamesh.p@pratzglobal.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_GLOBAL_PRATHAMESH_P
+    - email: prathamesh@pratzintl.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_INTL_PRATHAMESH
+    - email: prathamesh.patil@pratzintl.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_INTL_PRATHAMESH_PATIL
+    - email: prathamesh.p@pratzintl.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_INTL_PRATHAMESH_P
+    - email: pratham.patil@pratzintl.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_INTL_PRATHAM_PATIL
+    - email: prathameshpatil@pratzintl.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_INTL_PRATHAMESHPATIL
+    - email: prathamesh@pratzconnect.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_CONNECT_PRATHAMESH
+    - email: pratham.patil@pratzconnect.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_CONNECT_PRATHAM_PATIL
+    - email: prathamesh.patil@pratzconnect.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_CONNECT_PRATHAMESH_PATIL
+    - email: prathamesh.p@pratzconnect.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_CONNECT_PRATHAMESH_P
+    - email: prathameshpatil@pratzconnect.is-a.dev
+      display_name: Prathamesh Patil
+      password_env: ZOHO_APP_PASSWORD_CONNECT_PRATHAMESHPATIL

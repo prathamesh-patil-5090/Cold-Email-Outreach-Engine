@@ -38,7 +38,6 @@ import {
   capPlanDays,
   formatDay,
   groupByDate,
-  mailboxCapacity,
   nextDueDay,
   planWithinCap,
   scheduleKpis,
@@ -56,7 +55,7 @@ import type { LeadsResponse, TodayStatus } from "@/types/sheet";
 type TouchFilter = "All" | NextTouch;
 
 export function ScheduleView() {
-  const { sheet } = useShell();
+  const { sheet, campaign } = useShell();
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [todayStatus, setTodayStatus] = useState<TodayStatus | null>(null);
   const [selectedDate, setSelectedDate] = useState("");
@@ -69,7 +68,7 @@ export function ScheduleView() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getLeads(sheet), getToday()])
+    Promise.all([getLeads(campaign === "international" ? "test" : sheet, campaign), getToday(undefined, campaign)])
       .then(([payload, todayPayload]) => {
         if (!cancelled) {
           setData(payload);
@@ -87,13 +86,15 @@ export function ScheduleView() {
     return () => {
       cancelled = true;
     };
-  }, [sheet]);
+  }, [sheet, campaign]);
 
   const today = todayIst();
   const rows = useMemo(() => data?.rows || [], [data]);
   const scheduled = useMemo(() => scheduledLeads(rows), [rows]);
-  const mailboxTotal = mailboxCapacity((todayStatus?.mailboxes || []).map((box) => box.dailyCap));
-  const { cap: capacity } = useDailyCap(mailboxTotal);
+  const mailboxCap = todayStatus?.rampDailyCap || todayStatus?.mailboxes[0]?.dailyCap || 0;
+  const mailboxCount = todayStatus?.mailboxes.length || 0;
+  const { cap: perMailboxCap } = useDailyCap(mailboxCap, campaign);
+  const capacity = perMailboxCap > 0 && mailboxCount > 0 ? perMailboxCap * mailboxCount : 0;
   const planned = useMemo(() => planWithinCap(scheduled, capacity, today), [scheduled, capacity, today]);
   const groups = useMemo(() => groupByDate(planned, (row) => (row as PlannedLead).plannedDate), [planned]);
   const originalGroups = useMemo(() => groupByDate(scheduled), [scheduled]);
@@ -216,7 +217,7 @@ export function ScheduleView() {
         chip={data ? `${scheduled.length} scheduled` : "Loading"}
       />
       <ShellAlerts />
-      <DailyCapInput mailboxCapacity={mailboxTotal} value={capacity} />
+      <DailyCapInput mailboxCapacity={mailboxCap} value={perMailboxCap} campaign={campaign} />
       {sheet === "test" && waiting > 0 ? (
         <p className="text-sm text-muted-foreground">
           {waiting} queued row{waiting === 1 ? "" : "s"} on the test sheet {waiting === 1 ? "has" : "have"} no Next
@@ -256,7 +257,7 @@ export function ScheduleView() {
               <CardDescription>Moved for cap</CardDescription>
               <CardTitle className="text-2xl">{data && todayStatus ? movedCount : "—"}</CardTitle>
               <CardDescription>
-                {capacity ? `${capacity}/day total` : "Daily cap"}
+                {perMailboxCap ? `${perMailboxCap}/mailbox` : "Daily cap"}
               </CardDescription>
             </CardHeader>
           </Card>

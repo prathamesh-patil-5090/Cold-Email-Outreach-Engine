@@ -22,6 +22,7 @@ export const A_T_HEADERS = [
 ] as const;
 
 export type SheetKey = "test" | "live";
+export type CampaignKey = "india" | "international";
 
 export interface LeadRow {
   rowNumber: number;
@@ -72,7 +73,10 @@ export interface TodayStatus {
   replyTo: string;
   sheetId: string;
   sheetLabel: string;
+  campaign: CampaignKey;
+  campaignStart: string;
   phase: string;
+  rampDailyCap: number;
   mailboxes: MailboxStatus[];
   eligibleSendCount: number;
   plan: { leadId: string; touch: string; mailbox: string; toEmail: string }[];

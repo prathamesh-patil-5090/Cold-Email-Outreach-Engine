@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Log into each outreach Zoho mailbox and generate an app password.
 
-Uses one shared web login password (ZOHO_LOGIN_PASSWORD) for all seven
-outreach addresses. Opens a visible Chromium window so you can complete MFA
-or CAPTCHA if Zoho asks. Writes each app password into .env.
+Uses one shared web login password (ZOHO_LOGIN_PASSWORD) for the India and
+international outreach addresses. Opens a visible Chromium window so you can
+complete MFA or CAPTCHA if Zoho asks. Writes each app password into .env.
 
 Usage:
   pip install playwright
@@ -38,6 +38,7 @@ PASSWORD_RE = re.compile(r"\b([A-Za-z0-9]{4}\s+[A-Za-z0-9]{4}\s+[A-Za-z0-9]{4})\
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Zoho app passwords for outreach mailboxes.")
     parser.add_argument("--only", action="append", default=[], help="Limit to one or more mailbox emails")
+    parser.add_argument("--campaign", choices=("india", "international", "all"), default="india")
     parser.add_argument("--headed", action="store_true", default=True, help="Show the browser (default)")
     parser.add_argument("--headless", action="store_true", help="Run without a visible window")
     parser.add_argument("--dry-run", action="store_true", help="Log in and open App Passwords, do not generate")
@@ -45,7 +46,12 @@ def main() -> int:
     args = parser.parse_args()
 
     load_dotenv(ROOT / ".env")
-    settings = load_settings(ROOT)
+    if args.campaign == "all":
+        mailboxes = list(load_settings(ROOT, campaign="india").mailboxes) + list(
+            load_settings(ROOT, campaign="international").mailboxes
+        )
+    else:
+        mailboxes = list(load_settings(ROOT, campaign=args.campaign).mailboxes)
     login_password = os.environ.get("ZOHO_LOGIN_PASSWORD", "").strip()
     if not login_password:
         print("Set ZOHO_LOGIN_PASSWORD in .env to the shared Zoho web login password.")
@@ -57,7 +63,6 @@ def main() -> int:
     else:
         accounts = f"https://{host}"
 
-    mailboxes = list(settings.mailboxes)
     if args.only:
         wanted = {item.casefold() for item in args.only}
         mailboxes = [box for box in mailboxes if box.email.casefold() in wanted]

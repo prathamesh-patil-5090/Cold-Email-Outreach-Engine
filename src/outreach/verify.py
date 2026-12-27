@@ -40,7 +40,13 @@ GENERIC_LOCALS = {
     "team",
 }
 
-OWN_DOMAINS = {"pratz.is-a.dev", "prathameshpatil.is-a.dev"}
+OWN_DOMAINS = {
+    "pratz.is-a.dev",
+    "prathameshpatil.is-a.dev",
+    "pratzglobal.is-a.dev",
+    "pratzintl.is-a.dev",
+    "pratzconnect.is-a.dev",
+}
 
 @dataclass(frozen=True)
 class VerificationResult:

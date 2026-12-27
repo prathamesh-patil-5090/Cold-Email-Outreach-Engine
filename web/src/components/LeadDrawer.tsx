@@ -25,6 +25,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { postJob, postStatus } from "@/lib/bridge-client";
 import { copyQa, dash, emailCheck } from "@/lib/format";
 import { outreachStatusOptions } from "@/lib/outreach-status";
+import { useShell } from "@/components/AppShell";
 import type { LeadRow, SheetKey } from "@/types/sheet";
 
 function rewriteLocked(status: string) {
@@ -60,6 +61,7 @@ export function LeadDrawer({
   statusOptions: string[];
   onChanged: () => void;
 }) {
+  const { campaign } = useShell();
   const [reason, setReason] = useState("");
   const [status, setStatus] = useState("");
   const [savingStatus, setSavingStatus] = useState(false);
@@ -77,7 +79,7 @@ export function LeadDrawer({
     if (!lead || !status || status === lead.outreachStatus) return;
     setSavingStatus(true);
     try {
-      const result = await postStatus(sheet, lead.leadId, status);
+      const result = await postStatus(sheet, lead.leadId, status, campaign);
       toast.success(result.notes[0] || "Outreach Status updated");
       onChanged();
     } catch (err) {
@@ -90,7 +92,7 @@ export function LeadDrawer({
   async function markReview() {
     if (!lead) return;
     try {
-      const result = await postJob("review", { leadId: lead.leadId, reason });
+      const result = await postJob("review", { leadId: lead.leadId, reason }, campaign);
       toast.success(result.notes[0] || "Marked Needs Review");
       onChanged();
     } catch (err) {
@@ -101,7 +103,7 @@ export function LeadDrawer({
   async function forceRewrite() {
     if (!lead) return;
     try {
-      const result = await postJob("assemble", { force: true, leadIds: [lead.leadId] });
+      const result = await postJob("assemble", { force: true, leadIds: [lead.leadId] }, campaign);
       toast.success(result.notes.join(" "));
       onChanged();
     } catch (err) {

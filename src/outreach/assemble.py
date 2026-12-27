@@ -21,7 +21,7 @@ class AssembleSummary:
     rejected: list[tuple[str, str]] = field(default_factory=list)
 
 
-def assemble_leads(leads: list[Lead], *, force: bool = False) -> AssembleSummary:
+def assemble_leads(leads: list[Lead], *, force: bool = False, signature_site: str = "pratz.is-a.dev") -> AssembleSummary:
     summary = AssembleSummary()
     for lead in leads:
         if not lead.lead_id:
@@ -66,6 +66,7 @@ def assemble_leads(leads: list[Lead], *, force: bool = False) -> AssembleSummary
             handoff=lead.text("handoff"),
             topic=lead.text("topic"),
             lead_id=lead.lead_id,
+            signature_site=signature_site,
         )
         copy = check_sequence(
             sequence,

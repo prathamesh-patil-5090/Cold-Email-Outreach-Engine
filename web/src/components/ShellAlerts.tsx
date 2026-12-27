@@ -4,7 +4,7 @@ import { useShell } from "@/components/AppShell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 export function ShellAlerts() {
-  const { locked, missingHeaders, sheet } = useShell();
+  const { locked, missingHeaders, sheet, campaign } = useShell();
   return (
     <>
       {locked ? (
@@ -15,7 +15,16 @@ export function ShellAlerts() {
           </AlertDescription>
         </Alert>
       ) : null}
-      {sheet === "live" ? (
+      {campaign === "international" ? (
+        <Alert>
+          <AlertTitle>International campaign</AlertTitle>
+          <AlertDescription>
+            Writes and sends stay on the international test spreadsheet. Reply-To is
+            prathamesh@pratzglobal.is-a.dev.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {campaign === "india" && sheet === "live" ? (
         <Alert>
           <AlertTitle>Live sheet</AlertTitle>
           <AlertDescription>

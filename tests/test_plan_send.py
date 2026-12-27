@@ -112,19 +112,20 @@ def test_rotation_skips_a_full_mailbox_and_a_duplicate():
     assert any(skip.lead_id == "LEAD-058" and skip.reason.startswith("duplicate") for skip in plan.skips)
 
 
-def test_total_daily_cap_holds_sends_after_the_limit():
-    rows = [_queued(f"LEAD-{index:03d}", f"lead{index}@acme.in", 20 + index) for index in range(3)]
+def test_mailbox_daily_cap_holds_sends_after_each_mailbox_limit():
+    rows = [_queued(f"LEAD-{index:03d}", f"lead{index}@acme.in", 20 + index) for index in range(5)]
     plan = plan_sends(
         rows,
         today=TODAY,
-        mailboxes=MAILBOXES,
+        mailboxes=MAILBOXES[:2],
         sent_today={},
         phase=PHASE,
         reply_to="prathamesh@pratz.is-a.dev",
-        total_daily_cap=2,
+        mailbox_daily_cap=2,
     )
-    assert [job.lead_id for job in plan.sends] == ["LEAD-000", "LEAD-001"]
-    assert plan.held_for_cap == ["LEAD-002"]
+    assert [job.lead_id for job in plan.sends] == ["LEAD-000", "LEAD-001", "LEAD-002", "LEAD-003"]
+    assert plan.held_for_cap == ["LEAD-004"]
+    assert {job.mailbox for job in plan.sends} == set(MAILBOXES[:2])
 
 
 def test_followup_uses_the_locked_sender_on_the_business_day():

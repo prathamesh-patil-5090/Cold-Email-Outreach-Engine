@@ -38,8 +38,8 @@ function FieldError({ message }: { message?: string }) {
 }
 
 export function FindBatchForm() {
-  const { locked, sheet } = useShell();
-  const writeLocked = locked || sheet === "live";
+  const { locked, sheet, campaign } = useShell();
+  const writeLocked = locked || (campaign === "india" && sheet === "live");
   const [matches, setMatches] = useState<DedupeMatch[]>([]);
   const form = useForm<FindValues>({
     resolver: zodResolver(findSchema),
@@ -63,7 +63,7 @@ export function FindBatchForm() {
   async function previewDedupe() {
     const values = form.getValues();
     try {
-      const result = await getDedupe(values.company, values.email, values.website);
+      const result = await getDedupe(values.company, values.email, values.website, campaign);
       setMatches(result.matches);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Dedupe check failed");
@@ -72,7 +72,7 @@ export function FindBatchForm() {
 
   async function onSubmit(values: FindValues) {
     try {
-      const result = await postJob("find", values);
+      const result = await postJob("find", values, campaign);
       if (!result.ok) {
         setMatches(result.matches || []);
         toast.error(result.notes[0] || "Skipped");
@@ -90,7 +90,11 @@ export function FindBatchForm() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Find"
-        description="Write a researched row to A–K and Notes. Subject and the four emails stay blank."
+        description={
+          campaign === "international"
+            ? "Write an international research row to A–K and Notes. Subject and the four emails stay blank."
+            : "Write a researched row to A–K and Notes. Subject and the four emails stay blank."
+        }
         chip="A–K and T only"
       />
       <ShellAlerts />

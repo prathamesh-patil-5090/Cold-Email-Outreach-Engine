@@ -122,10 +122,15 @@ class GoogleSheetRepository:
                 .execute()
             )
         except HttpError as exc:
+            detail = str(exc)
+            hint = "If the Grok bot has not created that tab yet, nothing was changed."
+            if "does not have permission" in detail.casefold() or "403" in detail:
+                hint = (
+                    "Share this spreadsheet with the service account as Editor, "
+                    "then retry. Nothing was changed."
+                )
             raise ConfigError(
-                f"Could not read '{self.settings.worksheet}'. "
-                "If the Grok bot has not created that tab yet, nothing was changed. "
-                f"Google said: {exc}"
+                f"Could not read '{self.settings.worksheet}'. {hint} Google said: {exc}"
             ) from exc
         return result.get("values", [])
 

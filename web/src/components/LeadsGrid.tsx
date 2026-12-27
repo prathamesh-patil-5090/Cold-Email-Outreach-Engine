@@ -147,7 +147,8 @@ function SortHeader({ column, label }: { column: Column<LeadRow, unknown>; label
 }
 
 export function LeadsGrid() {
-  const { sheet, locked } = useShell();
+  const { sheet, locked, campaign } = useShell();
+  const activeSheet = campaign === "international" ? "test" : sheet;
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [toolbar, setToolbar] = useState<ToolbarFilters>(EMPTY_TOOLBAR);
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -158,14 +159,14 @@ export function LeadsGrid() {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   async function refresh() {
-    const payload = await getLeads(sheet);
+    const payload = await getLeads(activeSheet, campaign);
     setData(payload);
     setActive((current) => (current ? payload.rows.find((row) => row.leadId === current.leadId) || null : null));
   }
 
   useEffect(() => {
     let cancelled = false;
-    getLeads(sheet)
+    getLeads(activeSheet, campaign)
       .then((payload) => {
         if (!cancelled) {
           setData(payload);
@@ -178,7 +179,7 @@ export function LeadsGrid() {
     return () => {
       cancelled = true;
     };
-  }, [sheet]);
+  }, [sheet, campaign]);
 
   const source = useMemo(() => data?.rows || [], [data]);
   const outreachOptions = useMemo(
@@ -343,7 +344,7 @@ export function LeadsGrid() {
     const next = Math.min(pageCount, Math.max(1, Math.trunc(page)));
     table.setPageIndex(next - 1);
   }
-  const writeLocked = locked || sheet === "live" || data?.readOnly;
+  const writeLocked = locked || (campaign === "india" && sheet === "live") || data?.readOnly;
   const filtersActive =
     toolbar.search !== "" ||
     toolbar.outreach !== "All" ||
@@ -361,7 +362,7 @@ export function LeadsGrid() {
   async function deleteSelected() {
     setBusy(true);
     try {
-      const result = await postDelete(visibleSelectedIds);
+      const result = await postDelete(visibleSelectedIds, campaign);
       toast.success(result.notes.join(" "));
       setSelected({});
       setConfirmDelete(false);
@@ -376,7 +377,7 @@ export function LeadsGrid() {
   async function run(job: "verify" | "assemble") {
     setBusy(true);
     try {
-      const result = await postJob(job, { force: false, leadIds: visibleSelectedIds });
+      const result = await postJob(job, { force: false, leadIds: visibleSelectedIds }, campaign);
       toast.success(result.notes.join(" "));
       await refresh();
     } catch (err) {
@@ -660,8 +661,8 @@ export function LeadsGrid() {
         open={!!active}
         onOpenChange={(open) => !open && setActive(null)}
         locked={locked}
-        readOnly={sheet === "live"}
-        sheet={sheet}
+        readOnly={campaign === "india" && sheet === "live"}
+        sheet={activeSheet}
         statusOptions={[...OUTREACH_STATUSES, ...source.map((row) => row.outreachStatus)]}
         onChanged={() => refresh()}
       />

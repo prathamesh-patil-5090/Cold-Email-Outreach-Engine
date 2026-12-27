@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getLeads, getToday } from "@/lib/bridge-client";
-import type { SheetKey } from "@/types/sheet";
+import type { CampaignKey, SheetKey } from "@/types/sheet";
 
 const SHEETS = {
   test: { label: "Test spreadsheet", id: "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc" },
@@ -16,6 +16,8 @@ const SHEETS = {
 type ShellState = {
   sheet: SheetKey;
   setSheet: (sheet: SheetKey) => void;
+  campaign: CampaignKey;
+  setCampaign: (campaign: CampaignKey) => void;
   locked: boolean;
   missingHeaders: string[];
 };
@@ -23,6 +25,8 @@ type ShellState = {
 const ShellContext = createContext<ShellState>({
   sheet: "test",
   setSheet: () => undefined,
+  campaign: "india",
+  setCampaign: () => undefined,
   locked: false,
   missingHeaders: [],
 });
@@ -34,8 +38,20 @@ export function useShell() {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [sheet, setSheet] = useState<SheetKey>("test");
+  const [campaign, setCampaign] = useState<CampaignKey>("india");
   const [missingHeaders, setMissingHeaders] = useState<string[]>([]);
   const [clock, setClock] = useState("");
+
+  useEffect(() => {
+    const stored = window.localStorage.getItem("outreach-campaign");
+    if (stored === "international" || stored === "india") setCampaign(stored);
+  }, []);
+
+  function chooseCampaign(next: CampaignKey) {
+    setCampaign(next);
+    window.localStorage.setItem("outreach-campaign", next);
+    if (next === "international") setSheet("test");
+  }
 
   useEffect(() => {
     const tick = () =>
@@ -54,7 +70,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getToday(), getLeads(sheet)])
+    Promise.all([getToday(undefined, campaign), getLeads(campaign === "international" ? "test" : sheet, campaign)])
       .then(([today, leads]) => {
         if (cancelled) return;
         const missing = Array.from(new Set([...(today.missingHeaders || []), ...(leads.missingHeaders || [])]));
@@ -66,10 +82,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [sheet, pathname]);
+  }, [sheet, campaign, pathname]);
 
   const locked = missingHeaders.length > 0;
-  const value = useMemo(() => ({ sheet, setSheet, locked, missingHeaders }), [sheet, locked, missingHeaders]);
+  const value = useMemo(
+    () => ({ sheet, setSheet, campaign, setCampaign: chooseCampaign, locked, missingHeaders }),
+    [sheet, campaign, locked, missingHeaders],
+  );
   const nav = [
     { href: "/", label: "Today" },
     { href: "/leads", label: "Leads" },
@@ -98,14 +117,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
             <Badge variant="secondary">127.0.0.1</Badge>
             <Badge variant="outline">{clock || "IST"} IST</Badge>
+            <Button size="sm" variant={campaign === "india" ? "default" : "outline"} onClick={() => chooseCampaign("india")}>
+              India
+            </Button>
+            <Button
+              size="sm"
+              variant={campaign === "international" ? "default" : "outline"}
+              onClick={() => chooseCampaign("international")}
+            >
+              International
+            </Button>
             <Button size="sm" variant={sheet === "test" ? "default" : "outline"} onClick={() => setSheet("test")}>
               Test
             </Button>
-            <Button size="sm" variant={sheet === "live" ? "default" : "outline"} onClick={() => setSheet("live")}>
-              Live
-            </Button>
-            <Badge variant="outline" title={SHEETS[sheet].id}>
-              {SHEETS[sheet].label}
+            {campaign === "india" ? (
+              <Button size="sm" variant={sheet === "live" ? "default" : "outline"} onClick={() => setSheet("live")}>
+                Live
+              </Button>
+            ) : null}
+            <Badge
+              variant="outline"
+              title={campaign === "international" ? "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc" : SHEETS[sheet].id}
+            >
+              {campaign === "international" ? "International test spreadsheet" : SHEETS[sheet].label}
             </Badge>
           </div>
         </div>

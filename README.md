@@ -79,6 +79,7 @@ A Chromium window opens for each mailbox, signs in at `accounts.zoho.in`, opens 
 
 ```bash
 python scripts/fetch_zoho_app_passwords.py --only p.patil@pratz.is-a.dev
+python scripts/fetch_zoho_app_passwords.py --campaign international
 python scripts/fetch_zoho_app_passwords.py --dry-run
 ```
 

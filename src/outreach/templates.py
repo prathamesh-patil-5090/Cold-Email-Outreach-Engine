@@ -128,6 +128,7 @@ def render_sequence(
     handoff: str,
     topic: str,
     lead_id: str = "",
+    signature_site: str = "pratz.is-a.dev",
 ) -> Sequence:
     company = _phrase(company, strip_period=False)
     first_name = _phrase(first_name, strip_period=False)
@@ -148,7 +149,7 @@ def render_sequence(
         "trigger": trigger,
         "handoff": handoff,
         "topic": topic,
-        "day0_signature": DAY0_SIGNATURE,
+        "day0_signature": f"Best,\nPrathamesh Patil\n{signature_site or 'pratz.is-a.dev'}",
     }
     return Sequence(
         subject=SUBJECT_VARIANTS[subject_i].format(**values),

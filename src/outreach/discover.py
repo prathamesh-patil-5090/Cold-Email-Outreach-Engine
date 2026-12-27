@@ -14,6 +14,17 @@ from dataclasses import dataclass, field
 from outreach.models import Lead
 from outreach.qa import check_research
 
+INTERNATIONAL_QUERIES: tuple[str, ...] = (
+    "Ohio manufacturer plant contact director email official website",
+    "Texas fabrication manufacturer contact email director official site",
+    "UK manufacturer factory contact director email official website",
+    "Germany Maschinenbau manufacturer contact email Geschäftsführer",
+    "Ontario Canada manufacturer plant contact email director",
+    "Australia manufacturer factory contact director email official website",
+    "Netherlands manufacturer factory contact email director",
+    "Singapore manufacturer plant contact director email official website",
+)
+
 QUERIES: tuple[str, ...] = (
     "Pune Chakan MIDC manufacturer official website contact email director -indiamart",
     "Ahmedabad Vatva GIDC manufacturer info@ OR sales@ contact director -indiamart",
@@ -299,6 +310,7 @@ def consider_site(
     seen: Seen,
     *,
     today: str,
+    region: str = "india",
 ) -> tuple[Prospect | None, str]:
     if len(home.text.strip()) < 200:
         return None, "homepage did not load"
@@ -315,7 +327,10 @@ def consider_site(
     third_pages = [page for page in loaded_extras if page.source == "third_party"]
     combined = "\n".join(page.text for page in own_pages)
     low = combined.lower()
-    if not _has_geo(low):
+    if region == "international":
+        if _has_india(low, home.url):
+            return None, "India site, kept on the India campaign"
+    elif not _has_geo(low):
         return None, "not in Maharashtra, Gujarat, or Bengaluru"
     if not _has_role(low):
         return None, "not a manufacturer, fabricator, oem, or distributor"
@@ -385,6 +400,15 @@ def _generic_title(text: str) -> bool:
     if not low:
         return True
     return low.startswith(("contact", "welcome", "home", "about", "best ", "leading "))
+
+
+def _has_india(low: str, url: str) -> bool:
+    host = host_of(url)
+    if host.endswith(".in"):
+        return True
+    if _has_geo(low):
+        return True
+    return any(word in low for word in (" india", "india ", "+91", "bharat"))
 
 
 def _has_geo(low: str) -> bool:

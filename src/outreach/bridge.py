@@ -72,11 +72,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/today":
                 query = parse_qs(parsed.query)
-                self._json(today_payload(_daily_cap((query.get("dailyCap") or [None])[0])))
+                self._json(
+                    today_payload(
+                        _daily_cap((query.get("dailyCap") or [None])[0]),
+                        campaign=_campaign((query.get("campaign") or ["india"])[0]),
+                    )
+                )
                 return
             if parsed.path == "/api/leads":
-                sheet = (parse_qs(parsed.query).get("sheet") or ["test"])[0]
-                self._json(leads_payload(sheet))
+                query = parse_qs(parsed.query)
+                sheet = (query.get("sheet") or ["test"])[0]
+                self._json(leads_payload(sheet, campaign=_campaign((query.get("campaign") or ["india"])[0])))
                 return
             if parsed.path == "/api/dedupe":
                 query = parse_qs(parsed.query)
@@ -85,6 +91,7 @@ class Handler(BaseHTTPRequestHandler):
                         company=(query.get("company") or [""])[0],
                         email=(query.get("email") or [""])[0],
                         website=(query.get("website") or [""])[0],
+                        campaign=_campaign((query.get("campaign") or ["india"])[0]),
                     )
                 )
                 return
@@ -168,18 +175,21 @@ def _daily_cap(raw) -> int | None:
     return value
 
 
-def today_payload(daily_cap: int | None = None) -> dict:
-    settings = load_settings()
+def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict:
+    settings = load_settings(campaign=campaign)
     repo = GoogleSheetRepository(settings)
     data = repo.load()
     zone = ZoneInfo(settings.timezone)
     now = datetime.now(zone)
     window = in_send_window(now, settings.business_hours.start, settings.business_hours.end)
     phase = settings.phase_for(now.date())
-    state = SendState.load(settings.root / "data" / "send_state.json")
+    state = SendState.load(settings.send_state_path)
     sent_today = sent_today_by_mailbox(data.leads, state, now.date().isoformat())
     sent_hour = _sent_this_hour(state, now)
     missing = list(COLUMNS.values()) if not data.ready else list(data.absent)
+    mailbox_cap = phase.daily_per_mailbox
+    if daily_cap is not None:
+        mailbox_cap = min(mailbox_cap, daily_cap)
     eligible = 0
     skips = []
     plan_rows = []
@@ -191,7 +201,7 @@ def today_payload(daily_cap: int | None = None) -> dict:
             sent_today=sent_today,
             phase=phase,
             reply_to=settings.reply_to,
-            total_daily_cap=daily_cap,
+            mailbox_daily_cap=daily_cap,
         )
         eligible = len(plan.sends)
         plan_rows = [
@@ -209,18 +219,18 @@ def today_payload(daily_cap: int | None = None) -> dict:
         key = box.email.casefold()
         today_count = sent_today.get(key, 0)
         hour_count = sent_hour.get(key, 0)
-        remaining = max(0, phase.daily_per_mailbox - today_count)
+        remaining = max(0, mailbox_cap - today_count)
         mailboxes.append(
             {
                 "email": box.email,
                 "org": box.domain,
                 "weekTier": phase.name,
-                "dailyCap": phase.daily_per_mailbox,
+                "dailyCap": mailbox_cap,
                 "hourlyCap": phase.hourly_per_mailbox,
                 "sentToday": today_count,
                 "sentThisHour": hour_count,
                 "remainingCap": remaining,
-                "atDailyCap": today_count >= phase.daily_per_mailbox,
+                "atDailyCap": today_count >= mailbox_cap,
                 "atHourlyCap": hour_count >= phase.hourly_per_mailbox,
                 "passwordSet": bool(os.environ.get(box.password_env, "").strip()),
             }
@@ -231,8 +241,11 @@ def today_payload(daily_cap: int | None = None) -> dict:
         "nextSlot": _next_slot(now, settings),
         "replyTo": settings.reply_to or REPLY_TO,
         "sheetId": settings.spreadsheet_id,
-        "sheetLabel": _sheet_label(settings.spreadsheet_id),
+        "sheetLabel": _sheet_label(settings),
+        "campaign": settings.campaign,
+        "campaignStart": settings.campaign_start.isoformat(),
         "phase": phase.name,
+        "rampDailyCap": phase.daily_per_mailbox,
         "mailboxes": mailboxes,
         "eligibleSendCount": eligible,
         "plan": plan_rows,
@@ -242,8 +255,8 @@ def today_payload(daily_cap: int | None = None) -> dict:
     }
 
 
-def leads_payload(sheet: str) -> dict:
-    settings = load_settings()
+def leads_payload(sheet: str, campaign: str = "india") -> dict:
+    settings = load_settings(campaign=campaign)
     repo = GoogleSheetRepository(settings)
     sheet_id = _sheet_id(settings, sheet)
     data = repo.load() if sheet_id == settings.spreadsheet_id else repo.load_spreadsheet(sheet_id)
@@ -252,6 +265,7 @@ def leads_payload(sheet: str) -> dict:
     return {
         "sheetId": sheet_id,
         "sheet": "live" if sheet_id == LIVE_SHEET_ID else "test",
+        "campaign": settings.campaign,
         "tab": settings.worksheet,
         "readOnly": sheet_id != settings.spreadsheet_id,
         "headers": headers or list(COLUMNS.values()),
@@ -260,14 +274,16 @@ def leads_payload(sheet: str) -> dict:
     }
 
 
-def dedupe_payload(*, company: str, email: str, website: str) -> dict:
-    settings = load_settings()
+def dedupe_payload(*, company: str, email: str, website: str, campaign: str = "india") -> dict:
+    settings = load_settings(campaign=campaign)
     repo = GoogleSheetRepository(settings)
     test = repo.load()
-    live_id = settings.prior_spreadsheet_ids[0] if settings.prior_spreadsheet_ids else LIVE_SHEET_ID
-    live = repo.load_spreadsheet(live_id)
+    sources = [("test", test)]
+    if settings.campaign == "india":
+        live_id = settings.prior_spreadsheet_ids[0] if settings.prior_spreadsheet_ids else LIVE_SHEET_ID
+        sources.append(("live", repo.load_spreadsheet(live_id)))
     matches = []
-    for source, data in (("test", test), ("live", live)):
+    for source, data in sources:
         seen = seen_from_leads(data.leads)
         hit = _match_reason(seen, company, email, website)
         if not hit:
@@ -288,7 +304,7 @@ def dedupe_payload(*, company: str, email: str, website: str) -> dict:
 
 
 def run_verify(body: dict) -> dict:
-    settings, repo, data = _writable()
+    settings, repo, data = _writable(body)
     _require_headers(data)
     wanted = _id_set(body)
     notes = []
@@ -320,7 +336,7 @@ def run_verify(body: dict) -> dict:
 
 
 def run_assemble(body: dict) -> dict:
-    settings, repo, data = _writable()
+    settings, repo, data = _writable(body)
     _require_headers(data)
     force = bool(body.get("force"))
     wanted = _id_set(body)
@@ -333,7 +349,7 @@ def run_assemble(body: dict) -> dict:
         ]
         if blocked:
             raise ConfigError("Force rewrite is disabled on sent, replied, or closed rows: " + ", ".join(blocked))
-    summary = assemble_leads(leads, force=force)
+    summary = assemble_leads(leads, force=force, signature_site=settings.signature_site)
     updated = 0
     for lead in data.leads:
         if lead.dirty:
@@ -351,7 +367,7 @@ def run_assemble(body: dict) -> dict:
 
 
 def run_find(body: dict) -> dict:
-    settings, repo, data = _writable()
+    settings, repo, data = _writable(body)
     _require_headers(data)
     company = str(body.get("company") or "").strip()
     first_name = str(body.get("firstName") or "").strip()
@@ -371,7 +387,7 @@ def run_find(body: dict) -> dict:
         raise ConfigError(qa.summary)
     if "@" not in email:
         raise ConfigError("Contact email is missing.")
-    dupes = dedupe_payload(company=company, email=email, website=website)
+    dupes = dedupe_payload(company=company, email=email, website=website, campaign=settings.campaign)
     if dupes["duplicate"]:
         return {
             "ok": False,
@@ -410,7 +426,7 @@ def run_find(body: dict) -> dict:
 
 
 def run_review(body: dict) -> dict:
-    _settings, repo, data = _writable()
+    _settings, repo, data = _writable(body)
     _require_headers(data)
     lead_id = str(body.get("leadId") or "")
     reason = str(body.get("reason") or "").strip()
@@ -428,10 +444,12 @@ def run_review(body: dict) -> dict:
 
 
 def run_status(body: dict) -> dict:
-    settings = load_settings()
+    settings = load_settings(campaign=_campaign(body.get("campaign")))
     sheet = str(body.get("sheet") or "test").strip().lower()
     if sheet not in {"test", "live"}:
         raise ConfigError("Sheet must be test or live.")
+    if settings.campaign == "international" and sheet == "live":
+        raise ConfigError("International outreach writes stay on the international test sheet.")
     lead_id = str(body.get("leadId") or "").strip()
     status = str(body.get("status") or "").strip()
     if not lead_id:
@@ -474,7 +492,7 @@ def run_delete(body: dict) -> dict:
     lead_ids = _id_set(body)
     if not lead_ids:
         raise ConfigError("Select at least one lead to delete.")
-    _settings, repo, data = _writable()
+    _settings, repo, data = _writable(body)
     _require_headers(data)
     matched = [lead for lead in data.leads if lead.lead_id in lead_ids]
     missing = sorted(lead_ids - {lead.lead_id for lead in matched})
@@ -496,12 +514,12 @@ def run_send(body: dict) -> dict:
     dry_run = body.get("dry_run", True)
     if dry_run is not False:
         dry_run = True
-    settings, repo, data = _writable()
+    settings, repo, data = _writable(body)
     _require_headers(data)
     zone = ZoneInfo(settings.timezone)
     now = datetime.now(zone)
     phase = settings.phase_for(now.date())
-    state = SendState.load(settings.root / "data" / "send_state.json")
+    state = SendState.load(settings.send_state_path)
     plan = plan_sends(
         data.leads,
         today=now.date(),
@@ -509,7 +527,7 @@ def run_send(body: dict) -> dict:
         sent_today=sent_today_by_mailbox(data.leads, state, now.date().isoformat()),
         phase=phase,
         reply_to=settings.reply_to,
-        total_daily_cap=_daily_cap(body.get("dailyCap")),
+        mailbox_daily_cap=_daily_cap(body.get("dailyCap")),
     )
     preview = [
         {"leadId": job.lead_id, "touch": job.touch, "mailbox": job.mailbox, "toEmail": job.to_email}
@@ -554,8 +572,8 @@ def run_send(body: dict) -> dict:
     }
 
 
-def _writable():
-    settings = load_settings()
+def _writable(body: dict | None = None):
+    settings = load_settings(campaign=_campaign((body or {}).get("campaign")))
     repo = GoogleSheetRepository(settings)
     data = repo.load()
     return settings, repo, data
@@ -595,7 +613,16 @@ def _lead_row(lead: Lead) -> dict:
     }
 
 
+def _campaign(raw) -> str:
+    value = str(raw or "india").strip().casefold()
+    if value not in {"india", "international"}:
+        raise ConfigError("Campaign must be india or international.")
+    return value
+
+
 def _sheet_id(settings, sheet: str) -> str:
+    if settings.campaign == "international":
+        return settings.spreadsheet_id
     if sheet == "live":
         if settings.prior_spreadsheet_ids:
             return settings.prior_spreadsheet_ids[0]
@@ -603,8 +630,10 @@ def _sheet_id(settings, sheet: str) -> str:
     return settings.spreadsheet_id
 
 
-def _sheet_label(sheet_id: str) -> str:
-    if sheet_id == LIVE_SHEET_ID:
+def _sheet_label(settings) -> str:
+    if settings.campaign == "international":
+        return "International test spreadsheet"
+    if settings.spreadsheet_id == LIVE_SHEET_ID:
         return "Client Leads status"
     return "Test spreadsheet"
 

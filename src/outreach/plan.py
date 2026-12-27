@@ -60,7 +60,7 @@ def plan_sends(
     sent_today: dict[str, int],
     phase: RampPhase,
     reply_to: str,
-    total_daily_cap: int | None = None,
+    mailbox_daily_cap: int | None = None,
 ) -> Plan:
     claimed = _claimed_emails(leads)
     load = {box.casefold(): sent_today.get(box.casefold(), 0) for box in mailboxes}
@@ -69,11 +69,13 @@ def plan_sends(
     sends: list[PlannedSend] = []
     skips: list[Skip] = []
     held: list[str] = []
-    already_sent = sum(load.values())
+    daily_cap = phase.daily_per_mailbox
+    if mailbox_daily_cap is not None:
+        daily_cap = min(daily_cap, mailbox_daily_cap)
 
     candidates: list[tuple[int, int, Lead, str]] = []
     for lead in leads:
-        decision = _classify(lead, today, claimed, reply_to)
+        decision = _classify(lead, today, claimed, reply_to, order)
         if decision is None:
             continue
         if isinstance(decision, Skip):
@@ -83,10 +85,7 @@ def plan_sends(
         candidates.append((priority, lead.row_number, lead, touch))
 
     for _priority, _row, lead, touch in sorted(candidates, key=lambda item: (item[0], item[1])):
-        if total_daily_cap is not None and already_sent + len(sends) >= total_daily_cap:
-            held.append(lead.lead_id)
-            continue
-        mailbox, problem = _mailbox_for(lead, touch, load, order, display, phase.daily_per_mailbox)
+        mailbox, problem = _mailbox_for(lead, touch, load, order, display, daily_cap)
         if problem == "unknown":
             skips.append(Skip(lead.lead_id, "assigned sender is not an outreach mailbox"))
             continue
@@ -131,6 +130,7 @@ def _classify(
     today: date,
     claimed: dict[str, str],
     reply_to: str,
+    mailboxes: list[str],
 ) -> tuple[int, str] | Skip | None:
     status = lead.status_key
     if any(status.startswith(prefix) for prefix in STOP_PREFIXES):
@@ -139,7 +139,13 @@ def _classify(
         return None
 
     sender = lead.text("assigned_sender")
-    if sender and sender.casefold() == reply_to.casefold() and status in DAY0_STATUSES:
+    reply_sends = reply_to.casefold() in {box.casefold() for box in mailboxes}
+    if (
+        sender
+        and sender.casefold() == reply_to.casefold()
+        and status in DAY0_STATUSES
+        and not reply_sends
+    ):
         return Skip(lead.lead_id, "assigned to the reply inbox")
 
     if status in DAY0_STATUSES or (status == "" and lead.research_done and lead.text("email")):

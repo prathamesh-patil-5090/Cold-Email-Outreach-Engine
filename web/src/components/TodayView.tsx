@@ -19,7 +19,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { getToday } from "@/lib/bridge-client";
-import { mailboxCapacity } from "@/lib/schedule";
 import { formatIst } from "@/lib/format";
 import type { TodayStatus } from "@/types/sheet";
 
@@ -28,16 +27,16 @@ function skipCount(today: TodayStatus, needle: string) {
 }
 
 export function TodayView() {
-  const { locked } = useShell();
+  const { locked, campaign } = useShell();
   const [today, setToday] = useState<TodayStatus | null>(null);
   const [error, setError] = useState("");
   const [pipelineOpen, setPipelineOpen] = useState(false);
-  const mailboxTotal = mailboxCapacity((today?.mailboxes || []).map((box) => box.dailyCap));
-  const { cap } = useDailyCap(mailboxTotal);
+  const mailboxCap = today?.rampDailyCap || today?.mailboxes[0]?.dailyCap || 0;
+  const { cap } = useDailyCap(mailboxCap, campaign);
 
   async function refresh(dailyCap = cap) {
     try {
-      setToday(await getToday(dailyCap || undefined));
+      setToday(await getToday(dailyCap || undefined, campaign));
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load today");
@@ -46,7 +45,7 @@ export function TodayView() {
 
   useEffect(() => {
     let cancelled = false;
-    getToday(cap || undefined)
+    getToday(cap || undefined, campaign)
       .then((payload) => {
         if (!cancelled) {
           setToday(payload);
@@ -59,7 +58,7 @@ export function TodayView() {
     return () => {
       cancelled = true;
     };
-  }, [cap]);
+  }, [cap, campaign]);
 
   if (error) {
     return (
@@ -90,11 +89,15 @@ export function TodayView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Today"
-        description="Weekday window, Reply-To lock, and mailbox ramp for the configured test sheet."
+        description={
+          campaign === "international"
+            ? "International mailbox ramp, Reply-To lock, and weekday window for the international test sheet."
+            : "Weekday window, Reply-To lock, and mailbox ramp for the configured test sheet."
+        }
         chip={`${today.leadCount} leads`}
       />
       <ShellAlerts />
-      <DailyCapInput mailboxCapacity={mailboxTotal} value={cap} />
+      <DailyCapInput mailboxCapacity={mailboxCap} value={cap} campaign={campaign} />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
@@ -131,11 +134,17 @@ export function TodayView() {
         <Card>
           <CardHeader>
             <CardTitle>Reply-To guard</CardTitle>
-            <CardDescription>Cold sends never leave from the reply inbox.</CardDescription>
+            <CardDescription>
+              {campaign === "international"
+                ? "Replies go to this inbox. It also sends international cold mail."
+                : "Cold sends never leave from the reply inbox."}
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-3">
             <p className="text-sm">Reply-To: {today.replyTo}</p>
-            <Badge variant="outline">LOCKED — Excluded from rotation</Badge>
+            <Badge variant="outline">
+              {campaign === "international" ? "LOCKED — Also in rotation" : "LOCKED — Excluded from rotation"}
+            </Badge>
           </CardContent>
         </Card>
       </div>
@@ -144,7 +153,7 @@ export function TodayView() {
         <CardHeader>
           <CardTitle>Mailbox ramp</CardTitle>
           <CardDescription>
-            Campaign start 2026-11-19 · {today.phase} · Week 1: 5/d · Week 2: 10/d · Week 3+: 16/d · 1 minute gap per mailbox
+            Campaign start {today.campaignStart} · {today.phase} · Week 1: 5/d · Week 2: 10/d · Week 3+: 16/d · 1 minute gap per mailbox
           </CardDescription>
         </CardHeader>
         <CardContent>

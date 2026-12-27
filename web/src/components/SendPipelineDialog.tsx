@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getLeads, postJob, postSend } from "@/lib/bridge-client";
 import { emailCheck } from "@/lib/format";
 import { sendConfirmSchema } from "@/lib/validators";
+import { useShell } from "@/components/AppShell";
 import type { JobResult, LeadRow, TodayStatus } from "@/types/sheet";
 
 type Step = "verify" | "write" | "confirm";
@@ -71,6 +72,7 @@ export function SendPipelineDialog({
   locked: boolean;
   onChanged: () => Promise<void>;
 }) {
+  const { campaign } = useShell();
   const [leads, setLeads] = useState<LeadRow[]>([]);
   const [step, setStep] = useState<Step>("verify");
   const [verifyNotes, setVerifyNotes] = useState<string[]>([]);
@@ -83,7 +85,7 @@ export function SendPipelineDialog({
   const [previewTouch, setPreviewTouch] = useState<Touch>("day0");
 
   async function refreshPipeline() {
-    const sheet = await getLeads("test");
+    const sheet = await getLeads("test", campaign);
     setLeads(sheet.rows);
     setLoaded(true);
     setError("");
@@ -98,7 +100,7 @@ export function SendPipelineDialog({
     setAssembleNotes([]);
     setLoaded(false);
     setOpenLeadId("");
-    getLeads("test")
+    getLeads("test", campaign)
       .then((sheet) => {
         if (cancelled) return;
         setLeads(sheet.rows);
@@ -118,7 +120,7 @@ export function SendPipelineDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, cap]);
+  }, [open, cap, campaign]);
 
   const pipelineRows = useMemo(
     () =>
@@ -145,7 +147,7 @@ export function SendPipelineDialog({
     setBusyJob(job);
     try {
       const before = new Set(copyWritten.map((lead) => lead.leadId));
-      const result: JobResult = await postJob(job, { force: false, leadIds: [] });
+      const result: JobResult = await postJob(job, { force: false, leadIds: [] }, campaign);
       if (job === "verify") setVerifyNotes(result.notes);
       else setAssembleNotes(result.notes);
       toast.success(result.notes[0] || (job === "verify" ? "Emails checked" : "Emails written"));
@@ -183,6 +185,7 @@ export function SendPipelineDialog({
         confirm: true,
         phrase: "SEND",
         dailyCap: cap || undefined,
+        campaign,
       });
       toast.success(`Ledger claimed ${result.claimedCount} send(s). Unconfirmed failures are not retried.`);
       setPhrase("");

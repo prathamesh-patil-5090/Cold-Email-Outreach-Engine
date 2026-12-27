@@ -1,5 +1,10 @@
-const STORAGE_KEY = "outreach-daily-cap";
 const EVENT_NAME = "outreach-daily-cap";
+
+function storageKey(campaign = "india") {
+  return campaign === "international"
+    ? "outreach-daily-cap-per-mailbox-international"
+    : "outreach-daily-cap-per-mailbox";
+}
 
 export function parseDailyCap(value: string) {
   const trimmed = value.trim();
@@ -8,13 +13,13 @@ export function parseDailyCap(value: string) {
   return cap >= 1 ? cap : null;
 }
 
-export function readDailyCap() {
+export function readDailyCap(campaign = "india") {
   if (typeof window === "undefined") return null;
-  return parseDailyCap(window.localStorage.getItem(STORAGE_KEY) || "");
+  return parseDailyCap(window.localStorage.getItem(storageKey(campaign)) || "");
 }
 
-export function writeDailyCap(cap: number) {
-  window.localStorage.setItem(STORAGE_KEY, String(cap));
+export function writeDailyCap(cap: number, campaign = "india") {
+  window.localStorage.setItem(storageKey(campaign), String(cap));
   window.dispatchEvent(new Event(EVENT_NAME));
 }
 
