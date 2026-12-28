@@ -49,20 +49,11 @@ import {
 import { getLeads, postDelete, postJob } from "@/lib/bridge-client";
 import { copyQa, dash, emailCheck, uniqueLabels } from "@/lib/format";
 import { OUTREACH_STATUSES } from "@/lib/outreach-status";
+import { workingSheet } from "@/lib/sheets";
+import { touchesFor } from "@/lib/touches";
 import type { LeadRow, LeadsResponse } from "@/types/sheet";
 
-const BASE_OUTREACH = [
-  "Queued",
-  "Needs Review",
-  "Invalid Email",
-  "Sent - Day 0",
-  "Sent - Day 4",
-  "Sent - Day 8",
-  "Sent - Day 14",
-  "Replied",
-  "Closed",
-  "Bounced",
-];
+const BASE_OUTREACH = ["Queued", "Needs Review", "Invalid Email", "Replied", "Closed", "Bounced"];
 
 const EMAIL_FILTERS = ["All", "VALID", "INVALID", "pending"];
 const QA_FILTERS = ["All", "PASS", "FAIL", "pending"];
@@ -87,6 +78,7 @@ const EMPTY_TOOLBAR: ToolbarFilters = {
 function statusVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
   const key = status.toLowerCase();
   if (key.includes("invalid") || key.includes("bounce")) return "destructive";
+  if (key.startsWith("scheduled")) return "default";
   if (key.startsWith("sent") || key.startsWith("replied") || key.startsWith("closed")) return "secondary";
   if (key.includes("review")) return "outline";
   return "outline";
@@ -183,8 +175,13 @@ export function LeadsGrid() {
 
   const source = useMemo(() => data?.rows || [], [data]);
   const outreachOptions = useMemo(
-    () => ["All", ...uniqueLabels([...BASE_OUTREACH, ...source.map((row) => row.outreachStatus)])],
-    [source],
+    () => ["All", ...uniqueLabels([
+      ...BASE_OUTREACH,
+      ...touchesFor(campaign).map((touch) => `Scheduled - ${touch.label}`),
+      ...touchesFor(campaign).map((touch) => `Sent - ${touch.label}`),
+      ...source.map((row) => row.outreachStatus),
+    ])],
+    [source, campaign],
   );
   const researchOptions = useMemo(
     () => ["All", ...uniqueLabels(source.map((row) => row.researchStatus))],
@@ -344,7 +341,7 @@ export function LeadsGrid() {
     const next = Math.min(pageCount, Math.max(1, Math.trunc(page)));
     table.setPageIndex(next - 1);
   }
-  const writeLocked = locked || (campaign === "india" && sheet === "live") || data?.readOnly;
+  const writeLocked = locked || (sheet !== workingSheet(campaign)) || data?.readOnly;
   const filtersActive =
     toolbar.search !== "" ||
     toolbar.outreach !== "All" ||
@@ -642,7 +639,7 @@ export function LeadsGrid() {
             <DialogTitle>Delete selected leads?</DialogTitle>
             <DialogDescription>
               This removes {visibleSelectedIds.length} {visibleSelectedIds.length === 1 ? "row" : "rows"} from the
-              test sheet. The live sheet stays unchanged.
+              {campaign === "india" ? "live Client Leads status sheet" : "International Tracker"}. It cannot be undone here.
             </DialogDescription>
           </DialogHeader>
           <p className="text-sm">{visibleSelectedIds.join(", ")}</p>
@@ -661,7 +658,7 @@ export function LeadsGrid() {
         open={!!active}
         onOpenChange={(open) => !open && setActive(null)}
         locked={locked}
-        readOnly={campaign === "india" && sheet === "live"}
+        readOnly={sheet !== workingSheet(campaign)}
         sheet={activeSheet}
         statusOptions={[...OUTREACH_STATUSES, ...source.map((row) => row.outreachStatus)]}
         onChanged={() => refresh()}

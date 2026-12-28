@@ -10,6 +10,11 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
+from outreach.calendar import SendWindow
+from outreach.playbook import INDIA, INTERNATIONAL, Playbook, Region
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
 
 class ConfigError(Exception):
     pass
@@ -69,6 +74,31 @@ class Settings:
     signature_site: str = "pratz.is-a.dev"
     send_state_name: str = "send_state.json"
     find_region: str = "india"
+    playbook: Playbook = INDIA
+    regions: tuple[Region, ...] = ()
+    mailbox_gap_seconds: tuple[int, int] = (60, 60)
+
+    @property
+    def window(self) -> SendWindow:
+        """The campaign-wide window, used when the campaign has no regions."""
+        span = (self.business_hours.start, self.business_hours.end)
+        return SendWindow(self.timezone, {day: span for day in range(5)})
+
+    def windows(self) -> tuple[SendWindow, ...]:
+        return tuple(region.window for region in self.regions) or (self.window,)
+
+    def region_for(self, mailbox: str) -> Region | None:
+        domain = mailbox.rsplit("@", 1)[-1].casefold()
+        return next((region for region in self.regions if region.domain.casefold() == domain), None)
+
+    def window_for(self, mailbox: str) -> SendWindow:
+        region = self.region_for(mailbox)
+        return region.window if region is not None else self.window
+
+    def without_password(self) -> frozenset[str]:
+        return frozenset(
+            box.email.casefold() for box in self.mailboxes if not os.environ.get(box.password_env, "").strip()
+        )
 
     @property
     def send_state_path(self) -> Path:
@@ -166,10 +196,16 @@ def load_settings(root: Path | None = None, campaign: str = "india") -> Settings
             jitter_min_seconds=int(item["jitter_min_seconds"]),
             jitter_max_seconds=int(item["jitter_max_seconds"]),
         )
-        for item in raw.get("ramp") or []
+        for item in (international.get("ramp") if wanted == "international" else None) or raw.get("ramp") or []
     )
     if not ramp:
         raise ConfigError("Ramp schedule is empty.")
+    regions: tuple[Region, ...] = ()
+    gap = (60, 60)
+    if wanted == "international":
+        regions = _parse_regions(international.get("regions") or {}, mailboxes)
+        low, high = international.get("mailbox_gap_seconds") or gap
+        gap = (int(low), int(high))
     return Settings(
         spreadsheet_id=spreadsheet_id,
         prior_spreadsheet_ids=tuple(str(item).strip() for item in prior if str(item).strip()),
@@ -190,7 +226,36 @@ def load_settings(root: Path | None = None, campaign: str = "india") -> Settings
         signature_site=signature_site,
         send_state_name=send_state_name,
         find_region=find_region,
+        playbook=INTERNATIONAL if wanted == "international" else INDIA,
+        regions=regions,
+        mailbox_gap_seconds=gap,
     )
+
+
+def _parse_regions(raw: dict, mailboxes: tuple[Mailbox, ...]) -> tuple[Region, ...]:
+    regions = []
+    for key, item in raw.items():
+        hours = {}
+        for day, span in item["window"].items():
+            start, end = str(span).split("-")
+            hours[WEEKDAYS.index(str(day).casefold())] = (_parse_time(start), _parse_time(end))
+        regions.append(
+            Region(
+                key=str(key).casefold(),
+                label=str(item["label"]).strip(),
+                domain=str(item["domain"]).strip(),
+                window=SendWindow(str(item["timezone"]).strip(), hours),
+            )
+        )
+    domains = {region.domain.casefold() for region in regions}
+    if len(domains) != len(regions):
+        raise ConfigError("Each international region needs its own sending domain.")
+    sending = {box.domain.casefold() for box in mailboxes}
+    if domains != sending:
+        raise ConfigError(
+            "International regions and mailbox domains do not match: " + ", ".join(sorted(domains ^ sending))
+        )
+    return tuple(regions)
 
 
 def _parse_time(value: str) -> time:

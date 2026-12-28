@@ -22,17 +22,17 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getLeads, postJob, postSend } from "@/lib/bridge-client";
-import { emailCheck } from "@/lib/format";
-import { sendConfirmSchema } from "@/lib/validators";
+import { getLeads, postJob, postSchedule } from "@/lib/bridge-client";
+import { emailCheck, formatIst } from "@/lib/format";
 import { useShell } from "@/components/AppShell";
-import type { JobResult, LeadRow, TodayStatus } from "@/types/sheet";
+import { workingSheet } from "@/lib/sheets";
+import { touchLabel, touchesFor, type TouchKey } from "@/lib/touches";
+import type { CampaignKey, JobResult, LeadRow, TodayStatus } from "@/types/sheet";
 
 type Step = "verify" | "write" | "confirm";
-type Touch = "day0" | "day4" | "day8" | "day14";
 
-function hasSequence(lead: LeadRow) {
-  return Boolean(lead.subject && lead.day0 && lead.day4 && lead.day8 && lead.day14);
+function writtenFor(campaign: CampaignKey) {
+  return (lead: LeadRow) => Boolean(lead.subject) && touchesFor(campaign).every(({ key }) => Boolean(lead[key]));
 }
 
 function isDay0(lead: LeadRow) {
@@ -48,13 +48,6 @@ function mailboxResult(lead: LeadRow) {
   if (isRejected(lead)) return "Rejected";
   if (emailCheck(lead.notes) === "VALID") return "Mailbox exists";
   return "Waiting";
-}
-
-function touchBody(lead: LeadRow, touch: string) {
-  if (touch === "day4") return lead.day4;
-  if (touch === "day8") return lead.day8;
-  if (touch === "day14") return lead.day14;
-  return lead.day0;
 }
 
 export function SendPipelineDialog({
@@ -73,19 +66,21 @@ export function SendPipelineDialog({
   onChanged: () => Promise<void>;
 }) {
   const { campaign } = useShell();
+  const hasSequence = useMemo(() => writtenFor(campaign), [campaign]);
+  const span = `Day 0–${touchesFor(campaign).at(-1)?.label.replace("Day ", "")}`;
   const [leads, setLeads] = useState<LeadRow[]>([]);
   const [step, setStep] = useState<Step>("verify");
   const [verifyNotes, setVerifyNotes] = useState<string[]>([]);
   const [assembleNotes, setAssembleNotes] = useState<string[]>([]);
   const [phrase, setPhrase] = useState("");
-  const [busyJob, setBusyJob] = useState<"verify" | "assemble" | "send" | "">("");
+  const [busyJob, setBusyJob] = useState<"verify" | "assemble" | "schedule" | "">("");
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [openLeadId, setOpenLeadId] = useState("");
-  const [previewTouch, setPreviewTouch] = useState<Touch>("day0");
+  const [previewTouch, setPreviewTouch] = useState<TouchKey>("day0");
 
   async function refreshPipeline() {
-    const sheet = await getLeads("test", campaign);
+    const sheet = await getLeads(workingSheet(campaign), campaign);
     setLeads(sheet.rows);
     setLoaded(true);
     setError("");
@@ -100,7 +95,7 @@ export function SendPipelineDialog({
     setAssembleNotes([]);
     setLoaded(false);
     setOpenLeadId("");
-    getLeads("test", campaign)
+    getLeads(workingSheet(campaign), campaign)
       .then((sheet) => {
         if (cancelled) return;
         setLeads(sheet.rows);
@@ -120,7 +115,24 @@ export function SendPipelineDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, cap, campaign]);
+  }, [open, cap, campaign, hasSequence]);
+
+  // The engine saves checks every few seconds, so re-reading the sheet shows progress.
+  useEffect(() => {
+    if (!open || busyJob !== "verify") return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      getLeads(workingSheet(campaign), campaign)
+        .then((sheet) => {
+          if (!stopped) setLeads(sheet.rows);
+        })
+        .catch(() => undefined);
+    }, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [open, busyJob, campaign]);
 
   const pipelineRows = useMemo(
     () =>
@@ -138,7 +150,7 @@ export function SendPipelineDialog({
   const leadsById = useMemo(() => new Map(leads.map((lead) => [lead.leadId, lead])), [leads]);
   const busy = Boolean(busyJob);
 
-  function toggleLead(leadId: string, touch: Touch = "day0") {
+  function toggleLead(leadId: string, touch: TouchKey = "day0") {
     setOpenLeadId((current) => (current === leadId ? "" : leadId));
     setPreviewTouch(touch);
   }
@@ -172,48 +184,42 @@ export function SendPipelineDialog({
     }
   }
 
-  async function executeSend() {
-    const parsed = sendConfirmSchema.safeParse({ phrase, confirm: true, dry_run: false });
-    if (!parsed.success) {
-      toast.error("Type SEND to confirm");
-      return;
-    }
-    setBusyJob("send");
+  async function schedule() {
+    setBusyJob("schedule");
     try {
-      const result = await postSend({
-        dry_run: false,
-        confirm: true,
-        phrase: "SEND",
-        dailyCap: cap || undefined,
-        campaign,
-      });
-      toast.success(`Ledger claimed ${result.claimedCount} send(s). Unconfirmed failures are not retried.`);
+      await postSchedule(phrase, cap, campaign);
+      toast.success("Checking Zoho and scheduling. Today shows the result.");
       setPhrase("");
       onOpenChange(false);
       await onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Send failed");
+      toast.error(err instanceof Error ? err.message : "Scheduling failed");
     } finally {
       setBusyJob("");
     }
   }
 
-  const sendReady = !locked && today.inWindow && today.eligibleSendCount > 0 && phrase === "SEND" && !busy;
-  const sendHint = !today.inWindow
-    ? "The send window is closed. Nothing will go out from this dialog."
-    : today.eligibleSendCount === 0
-      ? "No send-ready emails yet."
-      : phrase !== "SEND"
-        ? "Type SEND to enable Execute Send."
-        : "";
+  const canSchedule =
+    !locked && today.canEdit && today.scheduleReady && today.eligibleSendCount > 0 && phrase === "SCHEDULE" && !busy;
+  const hint = !today.canEdit
+    ? "Scheduling is off until the sheet is shared with the engine as Editor."
+    : !today.scheduleReady
+      ? today.mailboxes.some((box) => box.connected)
+        ? "Mailboxes are connected. Scheduling turns on once the Zoho timing check passes."
+        : "Scheduling is off until your Zoho mailboxes are connected. Today shows how."
+      : today.eligibleSendCount === 0
+        ? "Nothing is ready to schedule."
+        : phrase !== "SCHEDULE"
+          ? "Type SCHEDULE to confirm."
+          : "";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>Prepare and send</DialogTitle>
+          <DialogTitle>Prepare and schedule</DialogTitle>
           <DialogDescription>
-            Verify mailboxes, write Day 0 through Day 14, then confirm the send. Only mailboxes that exist stay in the queue.
+            Verify mailboxes, write {span}, then schedule them in Zoho. Only mailboxes that exist stay in the queue.
           </DialogDescription>
         </DialogHeader>
 
@@ -242,7 +248,7 @@ export function SendPipelineDialog({
             <TabsList className="w-full">
               <TabsTrigger value="verify">1 Verify · {pendingMail.length} pending</TabsTrigger>
               <TabsTrigger value="write">2 Write · {missingCopy.length} waiting</TabsTrigger>
-              <TabsTrigger value="confirm">3 Confirm · {today.eligibleSendCount} ready</TabsTrigger>
+              <TabsTrigger value="confirm">3 Schedule · {today.eligibleSendCount} ready</TabsTrigger>
             </TabsList>
 
             <div className="no-scrollbar min-h-0 flex-1 overflow-auto">
@@ -285,9 +291,9 @@ export function SendPipelineDialog({
 
               <TabsContent value="write" className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-medium">2. Write Day 0–14</h3>
+                  <h3 className="font-medium">2. Write {span}</h3>
                   <Button size="sm" disabled={busy || locked} onClick={() => runJob("assemble")}>
-                    {busyJob === "assemble" ? "Writing Day 0–14…" : "Write Day 0–14"}
+                    {busyJob === "assemble" ? `Writing ${span}…` : `Write ${span}`}
                   </Button>
                 </div>
                 <p className="text-sm text-muted-foreground">
@@ -298,11 +304,11 @@ export function SendPipelineDialog({
                 </p>
                 {missingCopy.length > 0 ? (
                   <LeadNotes
-                    rows={missingCopy.map((lead) => `${lead.leadId}: Day 0, Day 4, Day 8, and Day 14 are not written yet`)}
+                    rows={missingCopy.map((lead) => `${lead.leadId}: ${span} not written yet`)}
                     empty=""
                   />
                 ) : (
-                  <p className="text-sm text-muted-foreground">Queued rows already have the four emails. Open a lead to read Day 0–14.</p>
+                  <p className="text-sm text-muted-foreground">Queued rows already have their emails. Open a lead to read {span}.</p>
                 )}
                 <JobNotes notes={assembleNotes} />
                 <div className="space-y-2">
@@ -334,17 +340,20 @@ export function SendPipelineDialog({
 
               <TabsContent value="confirm" className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-medium">3. Confirm send</h3>
-                  <Badge variant={today.inWindow ? "default" : "secondary"}>
-                    {today.inWindow ? "Window open" : "Window closed"}
-                  </Badge>
+                  <h3 className="font-medium">3. Schedule in Zoho</h3>
                   <Badge variant="outline">{today.eligibleSendCount} ready</Badge>
+                  {today.regions.map((region) => (
+                    <Badge key={region.key} variant="outline">
+                      {region.label} {region.eligibleSendCount}
+                    </Badge>
+                  ))}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  This table is the dry-run queue. Live send needs typed SEND and Monday–Friday 09:30–10:30 IST.
+                  Each email waits in its mailbox&apos;s Zoho Outbox and goes out in the window shown, even if this
+                  computer is off. Anyone Zoho has already emailed, or who has replied, is left out.
                 </p>
                 {today.plan.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No emails in the send queue.</p>
+                  <p className="text-sm text-muted-foreground">Nothing is due by the next window.</p>
                 ) : (
                   <div className="space-y-2">
                     {today.plan.map((row) => {
@@ -356,10 +365,14 @@ export function SendPipelineDialog({
                             type="button"
                             aria-expanded={open}
                             className="flex w-full flex-col px-3 py-2 text-left hover:bg-muted"
-                            onClick={() => toggleLead(row.leadId, (row.touch as Touch) || "day0")}
+                            onClick={() => toggleLead(row.leadId, (row.touch as TouchKey) || "day0")}
                           >
                             <span className="font-medium">
-                              {row.leadId} · {row.touch} · {row.toEmail}
+                              {row.leadId} · {touchLabel(campaign, row.touch)} · {row.toEmail}
+                              {row.region ? ` · ${row.region.toUpperCase()}` : ""}
+                            </span>
+                            <span className="text-sm text-muted-foreground">
+                              {row.mailbox} · window opens {formatIst(row.windowStart)}
                             </span>
                             <span className="text-sm text-muted-foreground">Subject: {lead?.subject || "No subject yet"}</span>
                           </button>
@@ -375,7 +388,7 @@ export function SendPipelineDialog({
                 )}
                 {today.skips.length > 0 ? (
                   <details className="text-sm text-muted-foreground">
-                    <summary>Not in this send ({today.skips.length})</summary>
+                    <summary>Not in this batch ({today.skips.length})</summary>
                     <LeadNotes rows={today.skips.map((row) => `${row.leadId}: ${row.reason}`)} empty="" />
                   </details>
                 ) : null}
@@ -386,10 +399,10 @@ export function SendPipelineDialog({
 
         <DialogFooter className="sm:items-center">
           <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-            <Input value={phrase} onChange={(event) => setPhrase(event.target.value)} placeholder="SEND" className="sm:max-w-40" />
-            {sendHint ? <p className="text-sm text-muted-foreground">{sendHint}</p> : null}
-            <Button className="sm:ml-auto" variant="destructive" disabled={!sendReady} onClick={executeSend}>
-              Execute Send
+            <Input value={phrase} onChange={(event) => setPhrase(event.target.value)} placeholder="SCHEDULE" className="sm:max-w-40" />
+            {hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
+            <Button className="sm:ml-auto" disabled={!canSchedule} onClick={schedule}>
+              Schedule in Zoho
             </Button>
           </div>
         </DialogFooter>
@@ -404,25 +417,27 @@ function CopyPreview({
   onTouch,
 }: {
   lead: LeadRow;
-  touch: Touch;
-  onTouch: (touch: Touch) => void;
+  touch: TouchKey;
+  onTouch: (touch: TouchKey) => void;
 }) {
+  const { campaign } = useShell();
   return (
     <div className="space-y-2">
       <p className="text-sm">
         <span className="text-muted-foreground">Subject: </span>
         <span className="font-medium">{lead.subject || "No subject yet"}</span>
       </p>
-      <Tabs value={touch} onValueChange={(value) => onTouch(value as Touch)}>
+      <Tabs value={touch} onValueChange={(value) => onTouch(value as TouchKey)}>
         <TabsList>
-          <TabsTrigger value="day0">Day 0</TabsTrigger>
-          <TabsTrigger value="day4">Day 4</TabsTrigger>
-          <TabsTrigger value="day8">Day 8</TabsTrigger>
-          <TabsTrigger value="day14">Day 14</TabsTrigger>
+          {touchesFor(campaign).map(({ key, label }) => (
+            <TabsTrigger key={key} value={key}>
+              {label}
+            </TabsTrigger>
+          ))}
         </TabsList>
-        {(["day0", "day4", "day8", "day14"] as const).map((key) => (
+        {touchesFor(campaign).map(({ key }) => (
           <TabsContent key={key} value={key}>
-            <pre className="whitespace-pre-wrap font-mono text-xs">{touchBody(lead, key) || "Not assembled yet"}</pre>
+            <pre className="whitespace-pre-wrap font-mono text-xs">{lead[key] || "Not assembled yet"}</pre>
           </TabsContent>
         ))}
       </Tabs>

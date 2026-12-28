@@ -1,31 +1,23 @@
 """Choose which due touches fit today's per-mailbox cap.
 
 Follow-ups go before new Day 0 sends. A mailbox locked on Day 0 stays the
-sender for Day 4, Day 8, and Day 14. Blank senders are filled from the
-mailbox with the most remaining capacity.
+sender for every follow-up. Blank senders are filled from the mailbox with the
+most remaining capacity. When the campaign has regions, a new lead only uses
+the mailboxes on its region's domain.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 
-from outreach.calendar import add_business_days
 from outreach.columns import DAY0_STATUSES, INVALID_MARK, MAILBOX_MARK, REVIEW_MARK, STOP_PREFIXES, VALID_MARK
 from outreach.config import RampPhase
 from outreach.models import Lead
+from outreach.playbook import INDIA, Playbook, Region, region_of
 from outreach.qa import QA_FAIL, QA_PASS, NEEDS_REVIEW, check_lead_copy
 from outreach.templates import followup_subject, looks_like_mail_merge_risk
-
-# After this status, send this touch, then wait this many business days.
-FOLLOWUPS: tuple[tuple[str, str, int], ...] = (
-    ("sent - day 0", "day4", 4),
-    ("sent - day 4", "day8", 4),
-    ("sent - day 8", "day14", 6),
-)
-BODY_KEY = {"day0": "day0", "day4": "day4", "day8": "day8", "day14": "day14"}
-NEXT_WAIT = {"day0": 4, "day4": 4, "day8": 6, "day14": None}
-
 
 @dataclass(frozen=True)
 class PlannedSend:
@@ -37,6 +29,7 @@ class PlannedSend:
     subject: str
     body: str
     parent_message_id: str
+    region: str = ""
 
 
 @dataclass(frozen=True)
@@ -61,7 +54,14 @@ def plan_sends(
     phase: RampPhase,
     reply_to: str,
     mailbox_daily_cap: int | None = None,
+    playbook: Playbook = INDIA,
+    regions: tuple[Region, ...] = (),
+    without_password: frozenset[str] = frozenset(),
+    send_days: dict[str, date] | None = None,
+    via_zoho: bool = False,
 ) -> Plan:
+    """`send_days` gives each mailbox its own day when mail is scheduled ahead. `via_zoho`
+    allows follow-ups to sequences another tool started, because Zoho replies by its own id."""
     claimed = _claimed_emails(leads)
     load = {box.casefold(): sent_today.get(box.casefold(), 0) for box in mailboxes}
     order = [box.casefold() for box in mailboxes]
@@ -75,7 +75,8 @@ def plan_sends(
 
     candidates: list[tuple[int, int, Lead, str]] = []
     for lead in leads:
-        decision = _classify(lead, today, claimed, reply_to, order)
+        day = (send_days or {}).get(lead.text("assigned_sender").casefold(), today)
+        decision = _classify(lead, day, claimed, reply_to, order, playbook, via_zoho)
         if decision is None:
             continue
         if isinstance(decision, Skip):
@@ -85,7 +86,21 @@ def plan_sends(
         candidates.append((priority, lead.row_number, lead, touch))
 
     for _priority, _row, lead, touch in sorted(candidates, key=lambda item: (item[0], item[1])):
-        mailbox, problem = _mailbox_for(lead, touch, load, order, display, daily_cap)
+        pool = order
+        if regions and touch == "day0":
+            region = region_of(lead, regions)
+            if region is None:
+                labels = ", ".join(item.label for item in regions)
+                skips.append(Skip(lead.lead_id, f"region missing: add Region: ({labels}) to Notes"))
+                continue
+            pool = [box for box in order if _domain(box) == region.domain.casefold()]
+            assigned = lead.text("assigned_sender").casefold()
+            if assigned in display and assigned not in pool:
+                skips.append(Skip(lead.lead_id, f"assigned sender is not on the {region.label} domain"))
+                continue
+        mailbox, problem = _mailbox_for(
+            lead, touch, load, [box for box in pool if box not in without_password], display, daily_cap
+        )
         if problem == "unknown":
             skips.append(Skip(lead.lead_id, "assigned sender is not an outreach mailbox"))
             continue
@@ -94,7 +109,7 @@ def plan_sends(
             continue
         parent = lead.text("message_id") if touch != "day0" else ""
         subject = lead.text("subject") if touch == "day0" else followup_subject(lead.text("subject"))
-        body = lead.text(BODY_KEY[touch])
+        body = lead.text(touch)
         risk = looks_like_mail_merge_risk(body)
         if risk:
             skips.append(Skip(lead.lead_id, risk))
@@ -112,17 +127,15 @@ def plan_sends(
                 subject=subject,
                 body=body,
                 parent_message_id=parent,
+                region=next((item.key for item in regions if item.domain.casefold() == _domain(mailbox)), ""),
             )
         )
         load[mailbox.casefold()] = load.get(mailbox.casefold(), 0) + 1
     return Plan(sends=sends, skips=skips, held_for_cap=held)
 
 
-def next_action_after(today: date, touch: str) -> str:
-    wait = NEXT_WAIT[touch]
-    if wait is None:
-        return ""
-    return add_business_days(today, wait).isoformat()
+def _domain(mailbox: str) -> str:
+    return mailbox.rsplit("@", 1)[-1].casefold()
 
 
 def _classify(
@@ -131,11 +144,11 @@ def _classify(
     claimed: dict[str, str],
     reply_to: str,
     mailboxes: list[str],
+    playbook: Playbook,
+    via_zoho: bool = False,
 ) -> tuple[int, str] | Skip | None:
     status = lead.status_key
     if any(status.startswith(prefix) for prefix in STOP_PREFIXES):
-        return None
-    if status.startswith("sent - day 14"):
         return None
 
     sender = lead.text("assigned_sender")
@@ -149,25 +162,30 @@ def _classify(
         return Skip(lead.lead_id, "assigned to the reply inbox")
 
     if status in DAY0_STATUSES or (status == "" and lead.research_done and lead.text("email")):
-        return _classify_day0(lead, claimed)
+        return _classify_day0(lead, claimed, playbook)
 
-    for current, touch, wait in FOLLOWUPS:
-        if status != current:
-            continue
-        due = _due_on(lead, today, wait)
-        if due is None:
-            return Skip(lead.lead_id, "no schedule for follow-up")
-        if due > today:
-            return None
-        if not sender:
-            return Skip(lead.lead_id, "follow-up has no assigned sender")
-        return (0 if touch == "day4" else 1 if touch == "day8" else 2, touch)
-    return None
+    step = playbook.after(status)
+    if step is None:
+        return None
+    sent, following = step
+    due = _due_on(lead, sent.key, playbook)
+    if due is None:
+        return Skip(lead.lead_id, "no schedule for follow-up")
+    if due > today:
+        return None
+    if not sender:
+        return Skip(lead.lead_id, "follow-up has no assigned sender")
+    # SMTP cannot thread a reply to one of Zoho's own numeric ids. Zoho's API can.
+    if not via_zoho and lead.text("message_id") and "@" not in lead.text("message_id"):
+        return Skip(lead.lead_id, "has a Zoho message id: use outreach schedule")
+    return (playbook.touches.index(following) - 1, following.key)
 
 
-def _classify_day0(lead: Lead, claimed: dict[str, str]) -> tuple[int, str] | Skip:
+def _classify_day0(lead: Lead, claimed: dict[str, str], playbook: Playbook) -> tuple[int, str] | Skip:
     if lead.status_key == NEEDS_REVIEW.casefold() or QA_FAIL in lead.text("notes"):
         return Skip(lead.lead_id, "copy QA failed — Needs Review")
+    if re.search(r"\bExcluded\b", lead.text("notes")):
+        return Skip(lead.lead_id, "marked Excluded in Notes")
     if not lead.research_done:
         return Skip(lead.lead_id, "research status is not Done")
     if not lead.text("day0") or not lead.text("subject"):
@@ -187,13 +205,13 @@ def _classify_day0(lead: Lead, claimed: dict[str, str]) -> tuple[int, str] | Ski
     ):
         return Skip(lead.lead_id, "waiting on email verification")
     if QA_PASS not in lead.text("notes"):
-        qa = check_lead_copy(lead)
+        qa = check_lead_copy(lead, playbook)
         if not qa.ok:
             return Skip(lead.lead_id, f"copy QA failed — {qa.summary}")
     return (3, "day0")
 
 
-def _due_on(lead: Lead, today: date, wait: int) -> date | None:
+def _due_on(lead: Lead, sent_touch: str, playbook: Playbook) -> date | None:
     raw = lead.text("next_action")
     if raw:
         try:
@@ -204,7 +222,7 @@ def _due_on(lead: Lead, today: date, wait: int) -> date | None:
     if not last:
         return None
     try:
-        return add_business_days(date.fromisoformat(last[:10]), wait)
+        return playbook.next_date(date.fromisoformat(last[:10]), sent_touch)
     except ValueError:
         return None
 
@@ -218,7 +236,7 @@ def _claimed_emails(leads: list[Lead]) -> dict[str, str]:
         if not email or email in claimed:
             continue
         status = lead.status_key
-        if status.startswith("sent") or any(status.startswith(prefix) for prefix in STOP_PREFIXES):
+        if status.startswith(("sent", "scheduled")) or any(status.startswith(prefix) for prefix in STOP_PREFIXES):
             claimed[email] = lead.lead_id
     for lead in ordered:
         email = lead.text("email").casefold()

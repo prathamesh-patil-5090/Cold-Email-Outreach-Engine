@@ -1,11 +1,11 @@
-import type { LeadRow } from "@/types/sheet";
-
-export type NextTouch = "Day 4" | "Day 8" | "Day 14";
+import { touchAfter, touchLabel, type TouchKey } from "@/lib/touches";
+import type { CampaignKey, LeadRow } from "@/types/sheet";
 
 export type ScheduledLead = LeadRow & {
   dueDate: string;
   scheduleDate: string;
-  nextTouch: NextTouch;
+  nextTouch: string;
+  touchKey: TouchKey;
 };
 
 export type PlannedLead = ScheduledLead & {
@@ -56,12 +56,6 @@ export type ScheduleKpis = {
   firstOverCap: string;
 };
 
-const TOUCH_BY_STATUS: Record<string, NextTouch> = {
-  "sent - day 0": "Day 4",
-  "sent - day 4": "Day 8",
-  "sent - day 8": "Day 14",
-};
-
 export function todayIst(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -71,22 +65,18 @@ export function todayIst(now = new Date()) {
   }).format(now);
 }
 
-export function nextTouch(status: string): NextTouch | null {
-  return TOUCH_BY_STATUS[status.trim().toLowerCase()] || null;
-}
-
 export function nextActionDate(value: string) {
   const raw = value.trim().slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
 }
 
-export function scheduledLeads(rows: LeadRow[]): ScheduledLead[] {
+export function scheduledLeads(rows: LeadRow[], campaign: CampaignKey = "india"): ScheduledLead[] {
   const scheduled: ScheduledLead[] = [];
   for (const row of rows) {
-    const touch = nextTouch(row.outreachStatus);
+    const touch = touchAfter(campaign, row.outreachStatus);
     const dueDate = nextActionDate(row.nextAction);
     if (!touch || !dueDate) continue;
-    scheduled.push({ ...row, dueDate, scheduleDate: nextWeekday(dueDate), nextTouch: touch });
+    scheduled.push({ ...row, dueDate, scheduleDate: nextWeekday(dueDate), nextTouch: touch.label, touchKey: touch.key });
   }
   return scheduled.sort(
     (a, b) => a.scheduleDate.localeCompare(b.scheduleDate) || a.dueDate.localeCompare(b.dueDate) || a.leadId.localeCompare(b.leadId),
@@ -106,9 +96,9 @@ export function groupByDate(rows: ScheduledLead[], dateOf: (row: ScheduledLead) 
     .map(([date, dayRows]) => ({
       date,
       rows: dayRows,
-      day4: dayRows.filter((row) => row.nextTouch === "Day 4").length,
-      day8: dayRows.filter((row) => row.nextTouch === "Day 8").length,
-      day14: dayRows.filter((row) => row.nextTouch === "Day 14").length,
+      day4: dayRows.filter((row) => row.touchKey === "day4").length,
+      day8: dayRows.filter((row) => row.touchKey === "day8").length,
+      day14: dayRows.filter((row) => row.touchKey === "day14").length,
     }));
 }
 
@@ -258,13 +248,10 @@ export function abbreviateMailbox(email: string) {
   return local || trimmed;
 }
 
-export function touchMixLine(day: Pick<WeekDay, "day4" | "day8" | "day14">) {
-  return [
-    day.day4 ? `D4 ${day.day4}` : "",
-    day.day8 ? `D8 ${day.day8}` : "",
-    day.day14 ? `D14 ${day.day14}` : "",
-  ]
-    .filter(Boolean)
+export function touchMixLine(day: Pick<WeekDay, "day4" | "day8" | "day14">, campaign: CampaignKey = "india") {
+  return (["day4", "day8", "day14"] as const)
+    .filter((key) => day[key])
+    .map((key) => `${touchLabel(campaign, key).replace("Day ", "D")} ${day[key]}`)
     .join(" · ");
 }
 

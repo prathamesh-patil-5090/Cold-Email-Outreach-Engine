@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getLeads, getToday } from "@/lib/bridge-client";
+import { workingSheet } from "@/lib/sheets";
 import type { CampaignKey, SheetKey } from "@/types/sheet";
 
 const SHEETS = {
@@ -23,7 +24,7 @@ type ShellState = {
 };
 
 const ShellContext = createContext<ShellState>({
-  sheet: "test",
+  sheet: "live",
   setSheet: () => undefined,
   campaign: "india",
   setCampaign: () => undefined,
@@ -37,20 +38,23 @@ export function useShell() {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [sheet, setSheet] = useState<SheetKey>("test");
+  const [sheet, setSheet] = useState<SheetKey>("live");
   const [campaign, setCampaign] = useState<CampaignKey>("india");
   const [missingHeaders, setMissingHeaders] = useState<string[]>([]);
   const [clock, setClock] = useState("");
 
   useEffect(() => {
     const stored = window.localStorage.getItem("outreach-campaign");
-    if (stored === "international" || stored === "india") setCampaign(stored);
+    if (stored === "international" || stored === "india") {
+      setCampaign(stored);
+      setSheet(workingSheet(stored));
+    }
   }, []);
 
   function chooseCampaign(next: CampaignKey) {
     setCampaign(next);
     window.localStorage.setItem("outreach-campaign", next);
-    if (next === "international") setSheet("test");
+    setSheet(workingSheet(next));
   }
 
   useEffect(() => {

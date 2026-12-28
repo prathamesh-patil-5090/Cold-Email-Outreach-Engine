@@ -1,10 +1,12 @@
 # Active spreadsheet → tab "Outreach Tracker".
 # Headers are discovered by name. If the Grok bot has not written them yet,
 # the commands wait and do not create columns or leads.
-spreadsheet_id: "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc"
-# Earlier batches. A candidate that matches a company, domain, or email here is dropped.
+# India reads and writes "Client Leads status". International has its own id further down.
+spreadsheet_id: "10bG1KRHdNJBlngmKfxe71thZ5IkMk2wUvJBbhxXV_K8"
+# Other sheets, used for dedupe only. A candidate that matches a company, domain, or email here is dropped.
+# This one is "Test spreadsheet".
 prior_spreadsheet_ids:
-  - "10bG1KRHdNJBlngmKfxe71thZ5IkMk2wUvJBbhxXV_K8"
+  - "1E-A_q42Jjd3S57UliOArAwABhfDOxJJBoJP3SxaNfrc"
 worksheet: "Outreach Tracker"
 timezone: "Asia/Kolkata"
 campaign_start: "2026-11-19"
@@ -63,7 +65,7 @@ mailboxes:
     display_name: Prathamesh Patil
     password_env: ZOHO_APP_PASSWORD_PP_P_PATIL
 
-# International client outreach. Same ramp and send window as India.
+# International client outreach. One domain serves one region.
 # The three prathamesh@ admin inboxes also send. Reply-To stays prathamesh@pratzglobal.is-a.dev.
 international:
   # The dedicated file 1Nc5jxW_uBVtSDIvrqilzSqHm4K6eIUkvlcXPr6yaW1k is not shared
@@ -74,6 +76,49 @@ international:
   campaign_start: "2026-12-28"
   reply_to: "prathamesh@pratzglobal.is-a.dev"
   signature_site: "pratzglobal.is-a.dev"
+  # Random wait between two sends from the same mailbox (3-5 minutes).
+  mailbox_gap_seconds: [180, 300]
+  # Most one mailbox may send in a day. The Daily cap box in the UI starts here and can only go lower.
+  # 5 per mailbox x 5 mailboxes = 25 a day per domain, 75 across the three.
+  ramp:
+    - name: steady
+      through_day: 100000
+      daily_per_mailbox: 5
+      hourly_per_mailbox: 5
+      jitter_min_seconds: 180
+      jitter_max_seconds: 300
+  # Hours are in the recipient's timezone, so they follow daylight saving.
+  # In winter they equal the IST times in the comments. From March to October
+  # the UK and US windows open one hour earlier in IST.
+  regions:
+    uae:
+      label: UAE
+      domain: pratzconnect.is-a.dev
+      timezone: Asia/Dubai
+      window:  # 11:00-14:00 IST, Friday 10:30-12:00 IST
+        mon: "09:30-12:30"
+        tue: "09:30-12:30"
+        wed: "09:30-12:30"
+        thu: "09:30-12:30"
+        fri: "09:00-10:30"
+    uk:
+      label: UK
+      domain: pratzintl.is-a.dev
+      timezone: Europe/London
+      window:  # 14:30-17:30 IST
+        tue: "09:00-12:00"
+        wed: "09:00-12:00"
+        thu: "09:00-12:00"
+        fri: "09:00-12:00"
+    us:
+      label: US
+      domain: pratzglobal.is-a.dev
+      timezone: America/New_York
+      window:  # 19:00-22:00 IST
+        tue: "08:30-11:30"
+        wed: "08:30-11:30"
+        thu: "08:30-11:30"
+        fri: "08:30-11:30"
   mailboxes:
     - email: prathamesh@pratzglobal.is-a.dev
       display_name: Prathamesh Patil

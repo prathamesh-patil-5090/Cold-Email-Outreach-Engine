@@ -6,10 +6,14 @@ from dataclasses import dataclass, field
 
 from outreach.columns import COLUMNS, DAY0_STATUSES
 from outreach.models import Lead
-from outreach.qa import NEEDS_REVIEW, apply_qa_result, check_research, check_sequence
-from outreach.templates import render_sequence
+from outreach.playbook import INDIA, Playbook
+from outreach.qa import NEEDS_REVIEW, apply_qa_result, check_copy, check_lead_research, starts_capitalised
+from outreach.templates import render_international_sequence, render_sequence
 
-RESEARCH_FIELDS = ("trigger", "handoff", "topic", "company", "first_name")
+RESEARCH_FIELDS = {
+    "india": ("trigger", "handoff", "topic", "company", "first_name"),
+    "international": ("trigger", "industry", "company", "first_name"),
+}
 FORCEABLE = DAY0_STATUSES | {NEEDS_REVIEW.casefold(), ""}
 
 
@@ -21,7 +25,13 @@ class AssembleSummary:
     rejected: list[tuple[str, str]] = field(default_factory=list)
 
 
-def assemble_leads(leads: list[Lead], *, force: bool = False, signature_site: str = "pratz.is-a.dev") -> AssembleSummary:
+def assemble_leads(
+    leads: list[Lead],
+    *,
+    force: bool = False,
+    signature_site: str = "pratz.is-a.dev",
+    playbook: Playbook = INDIA,
+) -> AssembleSummary:
     summary = AssembleSummary()
     for lead in leads:
         if not lead.lead_id:
@@ -36,19 +46,13 @@ def assemble_leads(leads: list[Lead], *, force: bool = False, signature_site: st
         if not lead.research_done:
             summary.waiting.append((lead.lead_id, "research status is not Done"))
             continue
-        missing = [lead_label(key) for key in RESEARCH_FIELDS if not lead.text(key)]
+        missing = [lead_label(key) for key in RESEARCH_FIELDS[playbook.key] if not lead.text(key)]
         if missing:
             summary.waiting.append((lead.lead_id, "waiting on " + ", ".join(missing)))
             continue
 
         _normalize_research_fields(lead)
-        research = check_research(
-            company=lead.text("company"),
-            first_name=lead.text("first_name"),
-            trigger=lead.text("trigger"),
-            handoff=lead.text("handoff"),
-            topic=lead.text("topic"),
-        )
+        research = check_lead_research(lead, playbook)
         if not research.ok:
             # Force rewrites should not leave stale L–P sitting on a failed row.
             if force:
@@ -59,21 +63,24 @@ def assemble_leads(leads: list[Lead], *, force: bool = False, signature_site: st
             summary.rejected.append((lead.lead_id, research.summary))
             continue
 
-        sequence = render_sequence(
-            company=lead.text("company"),
-            first_name=lead.text("first_name"),
-            trigger=lead.text("trigger"),
-            handoff=lead.text("handoff"),
-            topic=lead.text("topic"),
-            lead_id=lead.lead_id,
-            signature_site=signature_site,
-        )
-        copy = check_sequence(
-            sequence,
-            company=lead.text("company"),
-            first_name=lead.text("first_name"),
-            topic=lead.text("topic"),
-        )
+        if playbook.key == "international":
+            sequence = render_international_sequence(
+                company=lead.text("company"),
+                first_name=lead.text("first_name"),
+                industry=lead.text("industry"),
+                service=lead.text("trigger"),
+            )
+        else:
+            sequence = render_sequence(
+                company=lead.text("company"),
+                first_name=lead.text("first_name"),
+                trigger=lead.text("trigger"),
+                handoff=lead.text("handoff"),
+                topic=lead.text("topic"),
+                lead_id=lead.lead_id,
+                signature_site=signature_site,
+            )
+        copy = check_copy(lead, sequence, playbook)
         if not copy.ok:
             if force:
                 for key in ("subject", "day0", "day4", "day8", "day14"):
@@ -108,7 +115,7 @@ def _normalize_research_fields(lead: Lead) -> None:
             cleaned = cleaned[:-1].rstrip()
         if key == "topic":
             cleaned = cleaned.lower()
-        elif cleaned and cleaned[0].isalpha() and cleaned[0].isupper():
+        elif starts_capitalised(cleaned):
             cleaned = cleaned[0].lower() + cleaned[1:]
         if cleaned != lead.text(key):
             lead.set_field(key, cleaned)

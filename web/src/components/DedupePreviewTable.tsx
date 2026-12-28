@@ -18,7 +18,7 @@ export function DedupePreviewTable({ matches }: { matches: DedupeMatch[] }) {
       <CardHeader>
         <CardTitle>Dedupe preview</CardTitle>
         <CardDescription>
-          Matches against the test tracker and Client Leads status by company, domain, or email.
+          Matches against Client Leads status and the test spreadsheet by company, domain, or email.
         </CardDescription>
       </CardHeader>
       <CardContent>

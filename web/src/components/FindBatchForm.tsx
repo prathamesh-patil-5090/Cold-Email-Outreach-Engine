@@ -22,8 +22,15 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { getDedupe, postJob } from "@/lib/bridge-client";
-import { findSchema, type FindValues } from "@/lib/validators";
+import { workingSheet } from "@/lib/sheets";
+import { findSchema, internationalFindSchema, type FindValues } from "@/lib/validators";
 import type { DedupeMatch } from "@/types/sheet";
+
+const REGIONS: { value: FindValues["region"]; label: string }[] = [
+  { value: "uae", label: "UAE" },
+  { value: "uk", label: "UK" },
+  { value: "us", label: "US" },
+];
 
 const SOURCE_TIERS: { value: FindValues["sourceTier"]; label: string }[] = [
   { value: "site_md_ceo", label: "Personal MD / CEO on own site" },
@@ -38,18 +45,26 @@ function FieldError({ message }: { message?: string }) {
 }
 
 export function FindBatchForm() {
+  const { campaign } = useShell();
+  // The two campaigns validate different fields, so switching starts a fresh form.
+  return <FindForm key={campaign} />;
+}
+
+function FindForm() {
   const { locked, sheet, campaign } = useShell();
-  const writeLocked = locked || (campaign === "india" && sheet === "live");
+  const abroad = campaign === "international";
+  const writeLocked = locked || (sheet !== workingSheet(campaign));
   const [matches, setMatches] = useState<DedupeMatch[]>([]);
   const form = useForm<FindValues>({
-    resolver: zodResolver(findSchema),
+    resolver: zodResolver(abroad ? internationalFindSchema : findSchema),
     defaultValues: {
+      region: "",
       company: "",
       website: "",
       firstName: "",
       email: "",
       sourceTier: "site_named_shared",
-      industry: "Manufacturers",
+      industry: abroad ? "" : "Manufacturers",
       trigger: "",
       handoff: "",
       topic: "",
@@ -92,7 +107,7 @@ export function FindBatchForm() {
         title="Find"
         description={
           campaign === "international"
-            ? "Write an international research row to A–K and Notes. Subject and the four emails stay blank."
+            ? "Write one researched lead. The mailbox is checked first, and the row is only queued if it exists."
             : "Write a researched row to A–K and Notes. Subject and the four emails stay blank."
         }
         chip="A–K and T only"
@@ -102,7 +117,11 @@ export function FindBatchForm() {
         <Card>
           <CardHeader>
             <CardTitle>Intake</CardTitle>
-            <CardDescription>Trigger and handoff start lowercase and do not end with a period.</CardDescription>
+            <CardDescription>
+              {abroad
+                ? "Industry and service go straight into the email: “tools for [industry] companies” and “Noticed [company] handles [service]”."
+                : "Trigger and handoff start lowercase and do not end with a period."}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form className="flex flex-col gap-3" onSubmit={form.handleSubmit(onSubmit)}>
@@ -113,6 +132,32 @@ export function FindBatchForm() {
                     Third-party directory emails are not written unless you explicitly override.
                   </AlertDescription>
                 </Alert>
+              ) : null}
+
+              {abroad ? (
+                <div className="grid gap-1 text-sm">
+                  <span>Region</span>
+                  <Select
+                    value={form.watch("region") || null}
+                    onValueChange={(value) =>
+                      form.setValue("region", (value || "") as FindValues["region"], { shouldValidate: true })
+                    }
+                  >
+                    <SelectTrigger aria-label="Region" className="w-full">
+                      <SelectValue placeholder="Choose region">
+                        {(value) => REGIONS.find((item) => item.value === value)?.label || "Choose region"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {REGIONS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FieldError message={errors.region?.message} />
+                </div>
               ) : null}
 
               <label className="grid gap-1 text-sm">
@@ -159,24 +204,31 @@ export function FindBatchForm() {
               </div>
               <label className="grid gap-1 text-sm">
                 Industry / Segment
-                <Input {...form.register("industry")} />
+                <Input placeholder={abroad ? "CNC machining" : undefined} {...form.register("industry")} />
                 <FieldError message={errors.industry?.message} />
               </label>
               <label className="grid gap-1 text-sm">
-                Verified Trigger
-                <Input placeholder="starts lowercase, no trailing period" {...form.register("trigger")} />
+                {abroad ? "Specific service or product" : "Verified Trigger"}
+                <Input
+                  placeholder={abroad ? "5-axis machining for aerospace parts" : "starts lowercase, no trailing period"}
+                  {...form.register("trigger")}
+                />
                 <FieldError message={errors.trigger?.message} />
               </label>
-              <label className="grid gap-1 text-sm">
-                Workflow Handoff
-                <Input placeholder="starts lowercase, no trailing period" {...form.register("handoff")} />
-                <FieldError message={errors.handoff?.message} />
-              </label>
-              <label className="grid gap-1 text-sm">
-                Short Workflow Topic
-                <Input placeholder="2–3 lowercase words" {...form.register("topic")} />
-                <FieldError message={errors.topic?.message} />
-              </label>
+              {abroad ? null : (
+                <>
+                  <label className="grid gap-1 text-sm">
+                    Workflow Handoff
+                    <Input placeholder="starts lowercase, no trailing period" {...form.register("handoff")} />
+                    <FieldError message={errors.handoff?.message} />
+                  </label>
+                  <label className="grid gap-1 text-sm">
+                    Short Workflow Topic
+                    <Input placeholder="2–3 lowercase words" {...form.register("topic")} />
+                    <FieldError message={errors.topic?.message} />
+                  </label>
+                </>
+              )}
               <label className="grid gap-1 text-sm">
                 Notes
                 <Textarea placeholder="Source notes" {...form.register("notes")} />
@@ -196,7 +248,7 @@ export function FindBatchForm() {
                   Check dedupe
                 </Button>
                 <Button type="submit" disabled={writeLocked}>
-                  Write A–K and Notes
+                  {abroad ? "Verify and queue lead" : "Write A–K and Notes"}
                 </Button>
               </div>
             </form>

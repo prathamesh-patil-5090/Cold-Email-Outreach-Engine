@@ -9,23 +9,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from outreach.calendar import in_send_window
+from outreach.calendar import SendWindow
+from outreach.columns import STOP_PREFIXES
 from outreach.config import Settings
 from outreach.mailer import SmtpMailer, build_message, new_message_id
 from outreach.models import Lead
-from outreach.plan import Plan, next_action_after
+from outreach.plan import Plan
+from outreach.playbook import INDIA, Playbook
 from outreach.state import SendRecord, SendState
 from outreach.verify import _append
-
-MAILBOX_GAP_SECONDS = 60
-
-STATUS_AFTER = {
-    "day0": "Sent - Day 0",
-    "day4": "Sent - Day 4",
-    "day8": "Sent - Day 8",
-    "day14": "Sent - Day 14",
-}
-
 
 @dataclass
 class SendSummary:
@@ -37,13 +29,21 @@ class SendSummary:
     deferred: list[str]
 
 
-def apply_send(lead: Lead, record: SendRecord) -> None:
+def apply_send(
+    lead: Lead,
+    record: SendRecord,
+    playbook: Playbook = INDIA,
+    window: SendWindow | None = None,
+) -> None:
     sent_on = record.at[:10]
-    status = STATUS_AFTER[record.touch]
+    status = playbook.touch(record.touch).status
+    following = playbook.next_date(_date(sent_on), record.touch, window)
     lead.set_field("assigned_sender", record.mailbox)
-    lead.set_field("outreach_status", status)
     lead.set_field("last_action", sent_on)
-    lead.set_field("next_action", next_action_after(_date(sent_on), record.touch))
+    # A reply or a manual stop that arrived in the meantime wins over the sent status.
+    if not lead.status_key.startswith(STOP_PREFIXES):
+        lead.set_field("outreach_status", status)
+        lead.set_field("next_action", following.isoformat() if following else "")
     if record.touch == "day0" and record.message_id:
         lead.set_field("message_id", record.message_id)
     clause = f"{status} on {sent_on} from {record.mailbox}"
@@ -73,13 +73,13 @@ def run_sends(
     by_id = {lead.lead_id: lead for lead in leads}
 
     if confirm:
-        summary.synced = _sync_ledger(by_id, repo, state)
+        summary.synced = _sync_ledger(by_id, repo, state, settings)
         summary.stopped_duplicates = _stop_duplicates(plan, by_id, repo)
 
     pending = []
     for job in plan.sends:
         existing = state.get(job.lead_id, job.touch)
-        if existing and existing.smtp_ok:
+        if existing and (existing.smtp_ok or existing.scheduled_for):
             continue
         if existing and not existing.smtp_ok and not retry_unconfirmed:
             summary.unconfirmed.append(job.lead_id)
@@ -92,18 +92,22 @@ def run_sends(
     if not confirm:
         return summary
 
+    gap_min, gap_max = settings.mailbox_gap_seconds
     next_eligible: dict[str, datetime] = {}
     sent_count = 0
     while pending and (max_sends is None or sent_count < max_sends):
         now = now_fn().astimezone(zone)
-        if not ignore_window and not in_send_window(now, settings.business_hours.start, settings.business_hours.end):
-            summary.deferred.extend(job.lead_id for job in pending)
-            break
+        if not ignore_window:
+            closed = [job for job in pending if not settings.window_for(job.mailbox).is_open(now)]
+            if closed:
+                summary.deferred.extend(job.lead_id for job in closed)
+                pending = [job for job in pending if job not in closed]
+                continue
         ready_jobs = []
         claimed_mailboxes: set[str] = set()
-        soonest: datetime | None = None
+        waiting: list[tuple[datetime, object]] = []
         for job in pending:
-            ready_at = _ready_at(state, job.mailbox, now, next_eligible)
+            ready_at = _ready_at(state, job.mailbox, now, next_eligible, gap_min)
             mailbox_key = job.mailbox.casefold()
             if ready_at <= now and mailbox_key not in claimed_mailboxes:
                 if max_sends is not None and sent_count + len(ready_jobs) >= max_sends:
@@ -111,23 +115,18 @@ def run_sends(
                 ready_jobs.append(job)
                 claimed_mailboxes.add(mailbox_key)
                 continue
-            if soonest is None or ready_at < soonest:
-                soonest = ready_at
+            waiting.append((ready_at, job))
         if not ready_jobs:
-            if soonest is None:
+            if not waiting:
                 break
-            wait = (soonest - now).total_seconds()
             if not ignore_window:
-                window_end = now.replace(
-                    hour=settings.business_hours.end.hour,
-                    minute=settings.business_hours.end.minute,
-                    second=0,
-                    microsecond=0,
-                )
-                if soonest >= window_end:
-                    summary.deferred.extend(job.lead_id for job in pending)
-                    break
-            sleep(max(0, wait))
+                late = [job for at, job in waiting if at >= settings.window_for(job.mailbox).closes_at(now)]
+                if late:
+                    summary.deferred.extend(job.lead_id for job in late)
+                    pending = [job for job in pending if job not in late]
+                    continue
+            soonest = min(at for at, _job in waiting)
+            sleep(max(0, (soonest - now).total_seconds()))
             if now_fn().astimezone(zone) <= now:
                 summary.deferred.extend(job.lead_id for job in pending)
                 break
@@ -204,7 +203,7 @@ def run_sends(
             record.smtp_ok = True
             state.upsert(record)
             state.save()
-            apply_send(lead, record)
+            apply_send(lead, record, settings.playbook, _roll_window(settings, record.mailbox))
             try:
                 from outreach.db import sync_send_record
 
@@ -217,7 +216,7 @@ def run_sends(
                 summary.failed.append((job.lead_id, f"sent but sheet update failed: {exc}"))
                 sent_count += 1
                 summary.sent.append(job.lead_id)
-                next_eligible[mailbox.email.casefold()] = now + timedelta(seconds=MAILBOX_GAP_SECONDS)
+                next_eligible[mailbox.email.casefold()] = now + timedelta(seconds=rng.randint(gap_min, gap_max))
                 continue
             record.sheet_synced = True
             state.upsert(record)
@@ -230,11 +229,17 @@ def run_sends(
                 pass
             summary.sent.append(job.lead_id)
             sent_count += 1
-            next_eligible[mailbox.email.casefold()] = now + timedelta(seconds=MAILBOX_GAP_SECONDS)
+            next_eligible[mailbox.email.casefold()] = now + timedelta(seconds=rng.randint(gap_min, gap_max))
     return summary
 
 
-def _sync_ledger(by_id: dict[str, Lead], repo, state: SendState) -> list[str]:
+def _roll_window(settings: Settings, mailbox: str) -> SendWindow | None:
+    """Regional follow-ups land on a day that region is open."""
+    region = settings.region_for(mailbox)
+    return region.window if region is not None else None
+
+
+def _sync_ledger(by_id: dict[str, Lead], repo, state: SendState, settings: Settings) -> list[str]:
     synced: list[str] = []
     changed = False
     for record in list(state.records):
@@ -243,7 +248,7 @@ def _sync_ledger(by_id: dict[str, Lead], repo, state: SendState) -> list[str]:
         lead = by_id.get(record.lead_id)
         if lead is None:
             continue
-        apply_send(lead, record)
+        apply_send(lead, record, settings.playbook, _roll_window(settings, record.mailbox))
         repo.save(lead)
         record.sheet_synced = True
         state.upsert(record)
@@ -278,11 +283,13 @@ def _smtp_send(mailer: SmtpMailer, mailbox, message) -> Exception | None:
     return None
 
 
-def _ready_at(state: SendState, mailbox: str, now: datetime, next_eligible: dict[str, datetime]) -> datetime:
+def _ready_at(
+    state: SendState, mailbox: str, now: datetime, next_eligible: dict[str, datetime], gap_seconds: int
+) -> datetime:
     ready = next_eligible.get(mailbox.casefold(), now)
     stamps = _recent_stamps(state, mailbox, now)
     if stamps:
-        release = stamps[-1] + timedelta(seconds=MAILBOX_GAP_SECONDS)
+        release = stamps[-1] + timedelta(seconds=gap_seconds)
         if release > ready:
             ready = release
     return ready

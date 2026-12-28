@@ -18,8 +18,11 @@ class SendRecord:
     to_email: str
     subject: str
     at: str
-    smtp_ok: bool
+    smtp_ok: bool  # the email is known to have been sent
     sheet_synced: bool
+    # Set when Zoho holds the email in its Outbox. `at` is then the planned time until it is sent.
+    scheduled_for: str = ""
+    requested_at: str = ""
 
     @property
     def key(self) -> tuple[str, str]:
@@ -71,7 +74,7 @@ class SendState:
 
 
 def sent_today_by_mailbox(leads, state: SendState, today_iso: str) -> dict[str, int]:
-    """Count each lead once, from the sheet or from an unsynced ledger row."""
+    """Count each lead once, from the sheet or from the ledger. Mail scheduled for that day counts."""
     counts: dict[str, int] = {}
     seen: set[str] = set()
     for lead in leads:
@@ -85,7 +88,7 @@ def sent_today_by_mailbox(leads, state: SendState, today_iso: str) -> dict[str, 
         seen.add(lead.lead_id)
         counts[mailbox] = counts.get(mailbox, 0) + 1
     for record in state.records:
-        if not record.smtp_ok or not record.at.startswith(today_iso):
+        if not (record.smtp_ok or record.scheduled_for) or not record.at.startswith(today_iso):
             continue
         if record.lead_id in seen:
             continue

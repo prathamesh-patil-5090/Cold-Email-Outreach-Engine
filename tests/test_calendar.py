@@ -3,16 +3,16 @@ from zoneinfo import ZoneInfo
 
 from outreach.calendar import add_business_days, in_send_window
 from outreach.config import load_settings
-from outreach.plan import next_action_after
+from outreach.playbook import INDIA
 
 
 def test_followup_gaps_match_the_live_tracker():
     assert date(2026, 11, 20).weekday() == 4
     assert add_business_days(date(2026, 11, 19), 4) == date(2026, 11, 25)
     assert add_business_days(date(2026, 11, 20), 4) == date(2026, 11, 26)
-    assert next_action_after(date(2026, 11, 25), "day4") == "2026-12-01"
-    assert next_action_after(date(2026, 12, 1), "day8") == "2026-12-09"
-    assert next_action_after(date(2026, 11, 20), "day14") == ""
+    assert INDIA.next_date(date(2026, 11, 25), "day4") == date(2026, 12, 1)
+    assert INDIA.next_date(date(2026, 12, 1), "day8") == date(2026, 12, 9)
+    assert INDIA.next_date(date(2026, 11, 20), "day14") is None
 
 
 def test_window_is_weekday_daytime_in_kolkata():

@@ -118,6 +118,30 @@ def test_verify_leads_uses_the_mailbox_lookup():
     assert "mailbox exists" in row.text("notes")
 
 
+def test_one_slow_server_does_not_lose_the_other_checks(monkeypatch):
+    monkeypatch.setattr("outreach.verify.SAVE_EVERY_SECONDS", 0)
+    rows = [lead(lead_id=f"LEAD-{n:03d}", outreach_status="Queued", email=f"asha@acme{n}.in") for n in range(1, 7)]
+    saved = []
+
+    def lookup(emails):
+        assert len(emails) == 1
+        if emails[0] == "asha@acme3.in":
+            raise TimeoutError("timed out")
+        return {emails[0]: VerificationResult(True, emails[0], "RCPT accepted (250)")}
+
+    def save(leads):
+        saved.append([row.lead_id for row in leads if row.dirty])
+        for row in leads:
+            row.dirty.clear()
+
+    summary = verify_leads(rows, disposable=set(), verifier=lookup, save=save)
+    assert sorted(summary.valid) == ["LEAD-001", "LEAD-002", "LEAD-004", "LEAD-005", "LEAD-006"]
+    assert summary.retryable == [("LEAD-003", "timed out")]
+    assert len(saved) > 1
+    assert sorted(sum(saved, [])) == sorted(summary.valid)
+    assert rows[2].text("notes") == ""
+
+
 def test_old_mx_valid_note_is_checked_again():
     row = lead(
         lead_id="LEAD-057",

@@ -16,10 +16,12 @@ class GoogleSheetRepository:
         self.settings = settings
         self._service = None
         self._columns: dict[str, int] = {}
+        self._header_row = 1
 
     def load(self) -> SheetData:
         rows = self._values(f"{_quote(self.settings.worksheet)}!A1:T5000")
         data = parse_grid(rows)
+        self._header_row = data.header_row or 1
         self._columns = _column_index(rows, data.header_row)
         return data
 
@@ -44,7 +46,8 @@ class GoogleSheetRepository:
                 .values()
                 .append(
                     spreadsheetId=self.settings.spreadsheet_id,
-                    range=f"{_quote(self.settings.worksheet)}!A1:T1",
+                    # Start at the header. Client Leads status has a summary block above it.
+                    range=f"{_quote(self.settings.worksheet)}!A{self._header_row}:T{self._header_row}",
                     valueInputOption="RAW",
                     insertDataOption="INSERT_ROWS",
                     body={"values": rows},
@@ -83,18 +86,46 @@ class GoogleSheetRepository:
         except HttpError as exc:
             raise ConfigError(f"Could not delete sheet rows: {exc}") from exc
 
+    def can_edit(self) -> bool:
+        """Ask Google with an empty update. It changes nothing: 400 means allowed, 403 means view only."""
+        from googleapiclient.errors import HttpError
+
+        try:
+            self._api().spreadsheets().batchUpdate(
+                spreadsheetId=self.settings.spreadsheet_id, body={"requests": []}
+            ).execute()
+        except HttpError as exc:
+            if exc.resp.status == 400:
+                return True
+            if exc.resp.status == 403:
+                return False
+            raise ConfigError(f"Could not check edit access to the sheet: {exc}") from exc
+        return True
+
+    def require_edit(self) -> None:
+        """Stop before sending when the result could not be written back to the tracker."""
+        if not self.can_edit():
+            raise ConfigError(
+                "The engine can only view this sheet, so it could not record what it sent. Nothing was sent. "
+                "Share the sheet with the service account (client_email in service-account.json) as Editor."
+            )
+
     def save(self, lead: Lead, spreadsheet_id: str | None = None) -> None:
-        if not lead.dirty:
-            return
+        self.save_all([lead], spreadsheet_id)
+
+    def save_all(self, leads: list[Lead], spreadsheet_id: str | None = None) -> int:
+        """Write every changed row in one request. Google allows about 60 writes a minute."""
+        changed = [lead for lead in leads if lead.dirty]
         payload = []
-        for key in sorted(lead.dirty):
-            column = self._columns.get(key)
-            if column is None:
-                continue
-            cell = f"{_quote(self.settings.worksheet)}!{_letter(column)}{lead.row_number}"
-            payload.append({"range": cell, "values": [[lead.values.get(key, "")]]})
+        for lead in changed:
+            for key in sorted(lead.dirty):
+                column = self._columns.get(key)
+                if column is None:
+                    continue
+                cell = f"{_quote(self.settings.worksheet)}!{_letter(column)}{lead.row_number}"
+                payload.append({"range": cell, "values": [[lead.values.get(key, "")]]})
         if not payload:
-            return
+            return 0
         from googleapiclient.errors import HttpError
 
         try:
@@ -103,8 +134,11 @@ class GoogleSheetRepository:
                 body={"valueInputOption": "RAW", "data": payload},
             ).execute()
         except HttpError as exc:
-            raise ConfigError(f"Could not update row {lead.row_number}: {exc}") from exc
-        lead.dirty.clear()
+            rows = ", ".join(str(lead.row_number) for lead in changed)
+            raise ConfigError(f"Could not update row {rows}: {exc}") from exc
+        for lead in changed:
+            lead.dirty.clear()
+        return len(changed)
 
     def _values(self, range_name: str, spreadsheet_id: str | None = None) -> list[list[object]]:
         from googleapiclient.errors import HttpError
@@ -145,7 +179,7 @@ class GoogleSheetRepository:
                 .execute()
             )
         except HttpError as exc:
-            raise ConfigError(f"Could not read the test spreadsheet tabs: {exc}") from exc
+            raise ConfigError(f"Could not read the spreadsheet tabs: {exc}") from exc
         for sheet in meta.get("sheets", []):
             props = sheet.get("properties") or {}
             if props.get("title") == self.settings.worksheet:

@@ -26,11 +26,12 @@ import { postJob, postStatus } from "@/lib/bridge-client";
 import { copyQa, dash, emailCheck } from "@/lib/format";
 import { outreachStatusOptions } from "@/lib/outreach-status";
 import { useShell } from "@/components/AppShell";
+import { touchesFor } from "@/lib/touches";
 import type { LeadRow, SheetKey } from "@/types/sheet";
 
 function rewriteLocked(status: string) {
   const key = status.toLowerCase();
-  return key.startsWith("sent") || key.startsWith("replied") || key.startsWith("closed");
+  return key.startsWith("scheduled") || key.startsWith("sent") || key.startsWith("replied") || key.startsWith("closed");
 }
 
 function Field({ label, value }: { label: string; value: string }) {
@@ -183,23 +184,17 @@ export function LeadDrawer({
               <Field label="Subject Line" value={lead.subject} />
               <Tabs defaultValue="day0">
                 <TabsList>
-                  <TabsTrigger value="day0">Day 0</TabsTrigger>
-                  <TabsTrigger value="day4">Day 4</TabsTrigger>
-                  <TabsTrigger value="day8">Day 8</TabsTrigger>
-                  <TabsTrigger value="day14">Day 14</TabsTrigger>
+                  {touchesFor(campaign).map(({ key, label }) => (
+                    <TabsTrigger key={key} value={key}>
+                      {label}
+                    </TabsTrigger>
+                  ))}
                 </TabsList>
-                {(
-                  [
-                    ["day0", lead.day0],
-                    ["day4", lead.day4],
-                    ["day8", lead.day8],
-                    ["day14", lead.day14],
-                  ] as const
-                ).map(([key, body]) => (
+                {touchesFor(campaign).map(({ key }) => (
                   <TabsContent key={key} value={key}>
                     <Textarea
                       readOnly
-                      value={body || "Not assembled yet"}
+                      value={lead[key] || "Not assembled yet"}
                       className="min-h-48 font-mono text-xs"
                     />
                   </TabsContent>

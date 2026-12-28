@@ -110,6 +110,44 @@ DAY14_BODIES = (
 )
 
 
+# International sends three touches with fixed wording. The Day 3 and Day 7 bodies
+# are stored in the Day 4 and Day 8 columns.
+# Every touch ends with a postal address and an opt-out line, which US law requires.
+INTL_FOOTER = (
+    "Best,\nPrathamesh Patil\n"
+    "Chowkipada, At Post - Umroli, Tal. & Dist. - Palghar, Maharashtra - 401501, India\n"
+    "Not relevant? Reply \"unsubscribe\" and I won't reach out again."
+)
+INTL_SUBJECT = "{company} \u2014 job & vendor tracking"
+INTL_DAY0 = (
+    "Hi {first_name},\n\n"
+    "I build custom internal web dashboards and workflow automation tools for {industry} "
+    "companies to replace Excel sheets and WhatsApp follow-ups.\n\n"
+    "Noticed {company} handles {service}. Usually at that scale, tracking jobs across "
+    "production, vendors, and dispatch creates daily status chasing.\n\n"
+    "Worth a 10-minute look at a sample job-tracking dashboard I built for a similar "
+    "operation, or is your current setup working fine?\n\n"
+    f"{INTL_FOOTER}"
+)
+INTL_DAY3 = (
+    "Hi {first_name},\n\n"
+    "Quick bump on this. Most {industry} directors I speak with tell me the biggest "
+    "headache isn't the core work itself, it's chasing outside vendor stages and fielding "
+    "\"where is my order?\" calls.\n\n"
+    "Happy to share a 2-minute walkthrough or hop on a brief 10-minute call this week if "
+    "eliminating that manual chasing is on your radar.\n\n"
+    f"{INTL_FOOTER}"
+)
+INTL_DAY7 = (
+    "Hi {first_name},\n\n"
+    "Assuming order and vendor tracking isn't a priority right now, so I'll close the loop "
+    "on my end.\n\n"
+    "If replacing manual spreadsheets with a custom internal tracker ever comes up down the "
+    "road, feel free to reply here anytime.\n\n"
+    f"{INTL_FOOTER}"
+)
+
+
 @dataclass(frozen=True)
 class Sequence:
     subject: str
@@ -170,6 +208,23 @@ def render_sequence(
             f"{FOLLOWUP_SIGNATURE}"
         ),
         variant_key=f"s{subject_i}-d0s{day0_i}-d4{day4_i}-d8{day8_i}-d14{day14_i}",
+    )
+
+
+def render_international_sequence(*, company: str, first_name: str, industry: str, service: str) -> Sequence:
+    values = {
+        "company": _phrase(company, strip_period=False),
+        "first_name": _phrase(first_name, strip_period=False),
+        "industry": _phrase(industry, strip_period=True),
+        "service": _phrase(service, strip_period=True),
+    }
+    return Sequence(
+        subject=INTL_SUBJECT.format(**values),
+        day0=INTL_DAY0.format(**values),
+        day4=INTL_DAY3.format(**values),
+        day8=INTL_DAY7.format(**values),
+        day14="",
+        variant_key="intl-1",
     )
 
 

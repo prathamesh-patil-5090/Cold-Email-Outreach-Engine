@@ -47,19 +47,18 @@ import {
   unscheduledQueued,
   weekStrips,
   weeksCovering,
-  type NextTouch,
   type PlannedLead,
 } from "@/lib/schedule";
+import { workingSheet } from "@/lib/sheets";
+import { touchesFor } from "@/lib/touches";
 import type { LeadsResponse, TodayStatus } from "@/types/sheet";
-
-type TouchFilter = "All" | NextTouch;
 
 export function ScheduleView() {
   const { sheet, campaign } = useShell();
   const [data, setData] = useState<LeadsResponse | null>(null);
   const [todayStatus, setTodayStatus] = useState<TodayStatus | null>(null);
   const [selectedDate, setSelectedDate] = useState("");
-  const [touchFilter, setTouchFilter] = useState<TouchFilter>("All");
+  const [touchFilter, setTouchFilter] = useState("All");
   const [mailboxFilter, setMailboxFilter] = useState("All");
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [hideEmptyWeeks, setHideEmptyWeeks] = useState(false);
@@ -88,9 +87,10 @@ export function ScheduleView() {
     };
   }, [sheet, campaign]);
 
+  const followups = touchesFor(campaign).slice(1);
   const today = todayIst();
   const rows = useMemo(() => data?.rows || [], [data]);
-  const scheduled = useMemo(() => scheduledLeads(rows), [rows]);
+  const scheduled = useMemo(() => scheduledLeads(rows, campaign), [rows, campaign]);
   const mailboxCap = todayStatus?.rampDailyCap || todayStatus?.mailboxes[0]?.dailyCap || 0;
   const mailboxCount = todayStatus?.mailboxes.length || 0;
   const { cap: perMailboxCap } = useDailyCap(mailboxCap, campaign);
@@ -218,9 +218,9 @@ export function ScheduleView() {
       />
       <ShellAlerts />
       <DailyCapInput mailboxCapacity={mailboxCap} value={perMailboxCap} campaign={campaign} />
-      {sheet === "test" && waiting > 0 ? (
+      {sheet === workingSheet(campaign) && waiting > 0 ? (
         <p className="text-sm text-muted-foreground">
-          {waiting} queued row{waiting === 1 ? "" : "s"} on the test sheet {waiting === 1 ? "has" : "have"} no Next
+          {waiting} queued row{waiting === 1 ? "" : "s"} {waiting === 1 ? "has" : "have"} no Next
           Action Date. Those rows wait on Today, not on a future day.
         </p>
       ) : null}
@@ -241,9 +241,9 @@ export function ScheduleView() {
           <CardHeader>
             <CardDescription>Touch Mix</CardDescription>
             <CardTitle className="text-2xl">
-              {data ? `${kpis.day4} / ${kpis.day8} / ${kpis.day14}` : "—"}
+              {data ? followups.map(({ key }) => (key === "day0" ? 0 : kpis[key])).join(" / ") : "—"}
             </CardTitle>
-            <CardDescription>Day 4 / Day 8 / Day 14</CardDescription>
+            <CardDescription>{followups.map((touch) => touch.label).join(" / ")}</CardDescription>
           </CardHeader>
         </Card>
         <button
@@ -343,7 +343,7 @@ export function ScheduleView() {
                       ? ` · ${planByDate[day.date].due} due`
                       : ""}
                   </p>
-                  <p className="truncate text-[11px] text-muted-foreground">{touchMixLine(day) || "—"}</p>
+                  <p className="truncate text-[11px] text-muted-foreground">{touchMixLine(day, campaign) || "—"}</p>
                 </button>
               ))}
             </CardContent>
@@ -364,7 +364,7 @@ export function ScheduleView() {
           </DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1">
-              {(["All", "Day 4", "Day 8", "Day 14"] as const).map((chip) => (
+              {["All", ...followups.map((touch) => touch.label)].map((chip) => (
                 <Button
                   key={chip}
                   size="sm"

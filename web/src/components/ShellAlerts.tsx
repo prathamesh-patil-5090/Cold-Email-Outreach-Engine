@@ -19,16 +19,16 @@ export function ShellAlerts() {
         <Alert>
           <AlertTitle>International campaign</AlertTitle>
           <AlertDescription>
-            Writes and sends stay on the international test spreadsheet. Reply-To is
-            prathamesh@pratzglobal.is-a.dev.
+            One domain per region: pratzconnect for UAE, pratzintl for UK, pratzglobal for US. Every reply goes to
+            prathamesh@pratzglobal.is-a.dev. Writes stay on the International Tracker tab.
           </AlertDescription>
         </Alert>
       ) : null}
-      {campaign === "india" && sheet === "live" ? (
+      {campaign === "india" && sheet === "test" ? (
         <Alert>
-          <AlertTitle>Live sheet</AlertTitle>
+          <AlertTitle>Old test sheet</AlertTitle>
           <AlertDescription>
-            Client Leads status can update Outreach Status from a lead. Other writes stay on the test spreadsheet.
+            India now works from Client Leads status. Leads here are not sent. Only Outreach Status can be changed.
           </AlertDescription>
         </Alert>
       ) : null}

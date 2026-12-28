@@ -55,6 +55,7 @@ export interface ApiError {
 export interface MailboxStatus {
   email: string;
   org: string;
+  region: string;
   weekTier: string;
   dailyCap: number;
   hourlyCap: number;
@@ -63,7 +64,34 @@ export interface MailboxStatus {
   remainingCap: number;
   atDailyCap: boolean;
   atHourlyCap: boolean;
-  passwordSet: boolean;
+  connected: boolean;
+}
+
+export interface RegionStatus {
+  key: string;
+  label: string;
+  domain: string;
+  inWindow: boolean;
+  nextSlot: string;
+  eligibleSendCount: number;
+}
+
+export interface SendJob {
+  running: boolean;
+  campaign: string;
+  startedAt: string;
+  finishedAt: string;
+  scheduled: number;
+  errors: string[];
+  notes: string[];
+}
+
+export interface ScheduledEmail {
+  leadId: string;
+  touch: string;
+  mailbox: string;
+  toEmail: string;
+  at: string;
 }
 
 export interface TodayStatus {
@@ -79,7 +107,14 @@ export interface TodayStatus {
   rampDailyCap: number;
   mailboxes: MailboxStatus[];
   eligibleSendCount: number;
-  plan: { leadId: string; touch: string; mailbox: string; toEmail: string }[];
+  scheduleReady: boolean;
+  timingChecked: boolean;
+  replyInboxConnected: boolean;
+  scheduled: ScheduledEmail[];
+  canEdit: boolean;
+  regions: RegionStatus[];
+  sendJob: SendJob;
+  plan: { leadId: string; touch: string; mailbox: string; toEmail: string; region: string; windowStart: string }[];
   skips: { leadId: string; reason: string }[];
   missingHeaders: string[];
   leadCount: number;
@@ -102,16 +137,6 @@ export interface JobResult {
   notes: string[];
   leadId?: string;
   matches?: DedupeMatch[];
-}
-
-export interface SendResult {
-  dryRun: boolean;
-  claimedCount: number;
-  eligibleCount: number;
-  skippedDuplicates: { leadId: string; reason: string }[];
-  plan: { leadId: string; touch: string; mailbox: string; toEmail: string }[];
-  errors: string[];
-  unconfirmed?: string[];
 }
 
 export interface DedupeMatch {

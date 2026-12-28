@@ -3,7 +3,6 @@ import type {
   DedupeMatch,
   JobResult,
   LeadsResponse,
-  SendResult,
   SheetKey,
   TodayStatus,
 } from "@/types/sheet";
@@ -19,7 +18,10 @@ async function readJson<T>(response: Response): Promise<T> {
 export async function getToday(dailyCap?: number, campaign: CampaignKey = "india"): Promise<TodayStatus> {
   const query = new URLSearchParams({ campaign });
   if (dailyCap) query.set("dailyCap", String(dailyCap));
-  return readJson(await fetch(`/api/outreach/today?${query}`, { cache: "no-store" }));
+  const today = await readJson<TodayStatus>(await fetch(`/api/outreach/today?${query}`, { cache: "no-store" }));
+  // The page reloads itself after a code change. The Python bridge does not.
+  if (!Array.isArray(today.scheduled)) throw new Error("The Python bridge is still running older code");
+  return today;
 }
 
 export async function getLeads(sheet: SheetKey, campaign: CampaignKey = "india"): Promise<LeadsResponse> {
@@ -35,7 +37,7 @@ export async function getDedupe(company: string, email: string, website: string,
 }
 
 export async function postJob(
-  path: "verify" | "assemble" | "find" | "review",
+  path: "verify" | "assemble" | "find" | "review" | "sync",
   body: object,
   campaign: CampaignKey = "india",
 ) {
@@ -68,18 +70,12 @@ export async function postDelete(leadIds: string[], campaign: CampaignKey = "ind
   );
 }
 
-export async function postSend(body: {
-  dry_run: boolean;
-  confirm?: boolean;
-  phrase?: string;
-  dailyCap?: number;
-  campaign?: CampaignKey;
-}) {
-  return readJson<SendResult>(
-    await fetch("/api/outreach/send", {
+export async function postSchedule(phrase: string, dailyCap: number, campaign: CampaignKey) {
+  return readJson<{ ok: boolean; started: boolean }>(
+    await fetch("/api/outreach/schedule", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, campaign: body.campaign || "india", dry_run: body.dry_run === false ? false : true }),
+      body: JSON.stringify({ confirm: true, phrase, dailyCap: dailyCap || undefined, campaign }),
     }),
   );
 }

@@ -12,17 +12,50 @@ import re
 from dataclasses import dataclass, field
 
 from outreach.models import Lead
-from outreach.qa import check_research
+from outreach.qa import check_international_research, check_research
 
-INTERNATIONAL_QUERIES: tuple[str, ...] = (
-    "Ohio manufacturer plant contact director email official website",
-    "Texas fabrication manufacturer contact email director official site",
-    "UK manufacturer factory contact director email official website",
-    "Germany Maschinenbau manufacturer contact email Geschäftsführer",
-    "Ontario Canada manufacturer plant contact email director",
-    "Australia manufacturer factory contact director email official website",
-    "Netherlands manufacturer factory contact email director",
-    "Singapore manufacturer plant contact director email official website",
+REGION_LABELS = {"uae": "UAE", "uk": "UK", "us": "US"}
+REGION_QUERIES: dict[str, tuple[str, ...]] = {
+    "uae": (
+        "Dubai MEP contractor managing director email official website",
+        "Sharjah steel fabrication workshop general manager email contact",
+        "Dubai fit-out contractor joinery factory contact managing director email",
+        "Abu Dhabi industrial trading distributor contact operations manager email",
+        "Dubai freight forwarding logistics company contact general manager email",
+    ),
+    "uk": (
+        "Midlands precision engineering CNC machining company managing director email",
+        "Yorkshire metalwork fabricator contact managing director email",
+        "Manchester bespoke joinery manufacturer contact director email",
+        "UK B2B wholesale distributor contact operations director email",
+        "Sheffield CNC subcontract machining contact founder email",
+    ),
+    "us": (
+        "Ohio custom CNC job shop owner email contact",
+        "Texas sheet metal fabrication company president email contact",
+        "North Carolina custom packaging manufacturer contact owner email",
+        "Midwest specialty distributor contact vice president operations email",
+        "Texas commercial HVAC industrial contractor contact owner email",
+    ),
+}
+
+# First match wins. Each value has to read as "for ___ companies".
+INDUSTRY_WORDS: tuple[tuple[str, str], ...] = (
+    ("cnc", "CNC machining"),
+    ("sheet metal", "sheet metal"),
+    ("joinery", "joinery"),
+    ("fit-out", "fit-out"),
+    ("fit out", "fit-out"),
+    (" mep ", "MEP contracting"),
+    ("hvac", "HVAC"),
+    ("freight", "freight"),
+    ("logistics", "logistics"),
+    ("packaging", "packaging"),
+    ("fabricat", "fabrication"),
+    ("machining", "machining"),
+    ("distribut", "distribution"),
+    ("wholesale", "wholesale"),
+    ("manufactur", "manufacturing"),
 )
 
 QUERIES: tuple[str, ...] = (
@@ -71,6 +104,11 @@ SKIP_HOST_PARTS: tuple[str, ...] = (
     "midcindia.",
     "gidc.co.in",
     "konkanindustrialpublications.",
+    "thomasnet.",
+    "yellowpages.",
+    "yell.com",
+    "yelp.",
+    "kompass.",
 )
 
 SHARED_EMAIL_DOMAINS = {
@@ -160,7 +198,11 @@ MR_RE = re.compile(
     re.I,
 )
 PLAIN_NAME_RE = re.compile(r"^([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})$")
-ROLE_RE = re.compile(r"\b(ceo|chairman|managing director|director|md)\b", re.I)
+ROLE_RE = re.compile(
+    r"\b(ceo|chairman|managing director|director|md|founder|owner|president"
+    r"|general manager|operations manager|head of operations)\b",
+    re.I,
+)
 UNIT_WORD = {"2": "two", "3": "three", "4": "four", "5": "five", "two": "two", "three": "three", "four": "four"}
 COUNT_WORD = {2: "two", 3: "three", 4: "four", 5: "five"}
 LEGAL_RE = re.compile(r"\b(pvt\.?|private|ltd\.?|limited|inc\.?|llp|co\.?)\b", re.I)
@@ -327,14 +369,19 @@ def consider_site(
     third_pages = [page for page in loaded_extras if page.source == "third_party"]
     combined = "\n".join(page.text for page in own_pages)
     low = combined.lower()
-    if region == "international":
+    abroad = region != "india"
+    industry = "Manufacturers"
+    if abroad:
         if _has_india(low, home.url):
             return None, "India site, kept on the India campaign"
+        industry = next((label for word, label in INDUSTRY_WORDS if word in low), "")
+        if not industry:
+            return None, "not in a target niche"
     elif not _has_geo(low):
         return None, "not in Maharashtra, Gujarat, or Bengaluru"
-    if not _has_role(low):
+    elif not _has_role(low):
         return None, "not a manufacturer, fabricator, oem, or distributor"
-    if not _has_multi(low):
+    elif not _has_multi(low):
         return None, "no multi-plant, multi-step, or dispatch flow"
     pair = _best_pair(own_pages)
     if pair is None:
@@ -347,21 +394,32 @@ def consider_site(
     email_domain = email.split("@", 1)[1]
     if email_domain not in SHARED_EMAIL_DOMAINS and email_domain in seen.domains:
         return None, "domain already on the tracker"
-    drafted = _draft_fields(low, combined)
-    if drafted is None:
-        return None, "could not draft trigger, handoff, and topic from the site"
-    trigger, handoff, topic = drafted
-    qa = check_research(
-        company=company,
-        first_name=first_name,
-        trigger=trigger,
-        handoff=handoff,
-        topic=topic,
-    )
+    if abroad:
+        # The international copy only needs the service line. Handoff and topic stay blank.
+        trigger, handoff, topic = _service(low), "", ""
+        if not trigger:
+            return None, "could not find a specific service or product on the site"
+        qa = check_international_research(
+            company=company, first_name=first_name, industry=industry, service=trigger
+        )
+    else:
+        drafted = _draft_fields(low, combined)
+        if drafted is None:
+            return None, "could not draft trigger, handoff, and topic from the site"
+        trigger, handoff, topic = drafted
+        qa = check_research(
+            company=company,
+            first_name=first_name,
+            trigger=trigger,
+            handoff=handoff,
+            topic=topic,
+        )
     if not qa.ok:
         return None, f"research QA: {qa.summary}"
     website = next((page.url for page in own_pages[1:] if page.url), home.url)
     notes = f"Researched {today}; {website}; {pair_note}"
+    if region in REGION_LABELS:
+        notes += f"; Region: {REGION_LABELS[region]}"
     flagged = _third_party_personal(third_pages, _first_names(own_pages))
     flagged = [item for item in flagged if item != email]
     if flagged:
@@ -371,7 +429,7 @@ def consider_site(
             company=company,
             first_name=first_name,
             email=email,
-            industry="Manufacturers",
+            industry=industry,
             trigger=trigger,
             handoff=handoff,
             topic=topic,
@@ -686,6 +744,25 @@ def _product(low: str, original: str) -> str:
         return ""
     phrase = " ".join(words).strip(" -")
     if any(bad in phrase for bad in ("solution", "quality", "leading", "region", "customer")):
+        return ""
+    return phrase
+
+
+def _service(low: str) -> str:
+    """What the company says it makes, stocks, or specialises in."""
+    match = re.search(
+        r"(?:(?:manufacturers?|fabricators?|suppliers?|distributors?|stockists?)\s+of"
+        r"|speciali[sz](?:e|es|ing|ts?)\s+in)\s+([^.,;\n]{4,90})",
+        low,
+    )
+    if not match:
+        return ""
+    chunk = re.split(r"\b(?:that|which|with|for|from|available|who|to|across)\b", match.group(1), maxsplit=1)[0]
+    words = [word for word in chunk.split() if word not in {"the", "a", "an", "our", "your"}]
+    if not 2 <= len(words) <= 8:
+        return ""
+    phrase = " ".join(words).strip(" -")
+    if any(bad in phrase for bad in ("solution", "quality", "leading", "customer")):
         return ""
     return phrase
 

@@ -39,6 +39,11 @@ class SyncSummary:
     send_events: int
 
 
+def db_lead_id(settings: Settings, lead_id: str) -> str:
+    """Both trackers number from LEAD-001, and the leads table is keyed by id alone."""
+    return f"INTL-{lead_id}" if settings.campaign == "international" else lead_id
+
+
 def database_url() -> str:
     return os.environ.get("DATABASE_URL", "").strip()
 
@@ -138,7 +143,7 @@ def sync_send_record(settings: Settings, record: SendRecord, url: str | None = N
                 VALUES (%s, %s, %s, '{}'::jsonb, NOW())
                 ON CONFLICT (lead_id) DO NOTHING
                 """,
-                (record.lead_id, settings.spreadsheet_id, settings.worksheet),
+                (db_lead_id(settings, record.lead_id), settings.spreadsheet_id, settings.worksheet),
             )
             cur.execute(
                 """
@@ -160,7 +165,7 @@ def sync_send_record(settings: Settings, record: SendRecord, url: str | None = N
                     sheet_synced = EXCLUDED.sheet_synced
                 """,
                 {
-                    "lead_id": record.lead_id,
+                    "lead_id": db_lead_id(settings, record.lead_id),
                     "touch": record.touch,
                     "mailbox": record.mailbox,
                     "message_id": record.message_id or None,
@@ -183,7 +188,7 @@ def maybe_sync_leads(settings: Settings, leads: Iterable[Lead]) -> SyncSummary |
 
 def _lead_payload(settings: Settings, lead: Lead) -> dict:
     payload = {
-        "lead_id": lead.lead_id,
+        "lead_id": db_lead_id(settings, lead.lead_id),
         "spreadsheet_id": settings.spreadsheet_id,
         "worksheet": settings.worksheet,
         "row_number": lead.row_number,

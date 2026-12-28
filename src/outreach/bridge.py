@@ -1,32 +1,34 @@
 """JSON bridge for the local Next.js UI.
 
 Binds to 127.0.0.1:8765. The Google Sheet stays the source of truth.
-Most writes go only to the configured test spreadsheet. Outreach Status
-can be updated on the sheet currently open, including Client Leads.
-Other live writes stay blocked.
+Most writes go only to the campaign's configured spreadsheet. Outreach Status
+can be updated on the sheet currently open. For India, "live" is the
+configured sheet and "test" is the older one kept for dedupe.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import threading
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 from outreach.assemble import assemble_leads
-from outreach.calendar import in_send_window, today_in
+from outreach.calendar import today_in
 from outreach.columns import COLUMNS, missing_headers
 from outreach.config import ConfigError, load_settings
 from outreach.discover import company_key, host_of, next_lead_id, seen_from_leads
 from outreach.models import Lead, SheetData
-from outreach.plan import plan_sends
-from outreach.qa import NEEDS_REVIEW, check_research
+from outreach.playbook import region_note
+from outreach.qa import NEEDS_REVIEW, check_international_research, check_research
+from outreach.schedule import plan_next, require_ready, run_schedule, sync_scheduled, zoho_client
 from outreach.sheets import GoogleSheetRepository
 from outreach.state import SendState, sent_today_by_mailbox
-from outreach.verify import default_resolver, load_disposable_domains, verify_leads
+from outreach.verify import check_email, default_resolver, load_disposable_domains, valid_note, verify_leads
+from outreach.zoho_mail import DATE_FORMATS
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -38,7 +40,15 @@ OUTREACH_STATUSES = (
     "Needs Review",
     "Invalid Email",
     "Not Sent",
+    "Scheduled - Day 0",
+    "Scheduled - Day 3",
+    "Scheduled - Day 7",
+    "Scheduled - Day 4",
+    "Scheduled - Day 8",
+    "Scheduled - Day 14",
     "Sent - Day 0",
+    "Sent - Day 3",
+    "Sent - Day 7",
     "Sent - Day 4",
     "Sent - Day 8",
     "Sent - Day 14",
@@ -52,6 +62,8 @@ OUTREACH_STATUSES = (
 )
 
 _LOCK = threading.Lock()
+# Scheduling talks to Zoho several times per email, so it runs after the request returns.
+_SEND_JOB: dict = {"running": False, "campaign": "", "startedAt": "", "finishedAt": "", "scheduled": 0, "errors": [], "notes": []}
 
 
 def serve(port: int = DEFAULT_PORT) -> None:
@@ -81,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/leads":
                 query = parse_qs(parsed.query)
-                sheet = (query.get("sheet") or ["test"])[0]
+                sheet = (query.get("sheet") or ["live"])[0]
                 self._json(leads_payload(sheet, campaign=_campaign((query.get("campaign") or ["india"])[0])))
                 return
             if parsed.path == "/api/dedupe":
@@ -108,6 +120,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "Another job is already running."}, status=409)
             return
         try:
+            if _SEND_JOB["running"]:
+                self._json({"error": "Scheduling is still running. Wait for it to finish."}, status=409)
+                return
             if parsed.path == "/api/jobs/verify":
                 self._json(run_verify(body))
                 return
@@ -120,8 +135,11 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/jobs/review":
                 self._json(run_review(body))
                 return
-            if parsed.path == "/api/send":
-                self._json(run_send(body))
+            if parsed.path == "/api/jobs/sync":
+                self._json(run_sync(body))
+                return
+            if parsed.path == "/api/schedule":
+                self._json(run_schedule_job(body))
                 return
             if parsed.path == "/api/leads/delete":
                 self._json(run_delete(body))
@@ -181,7 +199,7 @@ def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict
     data = repo.load()
     zone = ZoneInfo(settings.timezone)
     now = datetime.now(zone)
-    window = in_send_window(now, settings.business_hours.start, settings.business_hours.end)
+    window = any(item.is_open(now) for item in settings.windows())
     phase = settings.phase_for(now.date())
     state = SendState.load(settings.send_state_path)
     sent_today = sent_today_by_mailbox(data.leads, state, now.date().isoformat())
@@ -191,25 +209,23 @@ def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict
     if daily_cap is not None:
         mailbox_cap = min(mailbox_cap, daily_cap)
     eligible = 0
+    client = zoho_client(settings)
+    by_region: dict[str, int] = {}
     skips = []
     plan_rows = []
     if data.ready and not missing_headers(data.present, tuple(COLUMNS)):
-        plan = plan_sends(
-            data.leads,
-            today=now.date(),
-            mailboxes=[box.email for box in settings.mailboxes],
-            sent_today=sent_today,
-            phase=phase,
-            reply_to=settings.reply_to,
-            mailbox_daily_cap=daily_cap,
-        )
+        plan, starts = plan_next(data.leads, settings, state, now, client=client, daily_cap=daily_cap)
         eligible = len(plan.sends)
+        for job in plan.sends:
+            by_region[job.region] = by_region.get(job.region, 0) + 1
         plan_rows = [
             {
                 "leadId": job.lead_id,
                 "touch": job.touch,
                 "mailbox": job.mailbox,
                 "toEmail": job.to_email,
+                "region": job.region,
+                "windowStart": starts[job.mailbox.casefold()].isoformat(timespec="minutes"),
             }
             for job in plan.sends
         ]
@@ -220,10 +236,12 @@ def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict
         today_count = sent_today.get(key, 0)
         hour_count = sent_hour.get(key, 0)
         remaining = max(0, mailbox_cap - today_count)
+        region = settings.region_for(box.email)
         mailboxes.append(
             {
                 "email": box.email,
                 "org": box.domain,
+                "region": region.label if region else "",
                 "weekTier": phase.name,
                 "dailyCap": mailbox_cap,
                 "hourlyCap": phase.hourly_per_mailbox,
@@ -232,7 +250,7 @@ def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict
                 "remainingCap": remaining,
                 "atDailyCap": today_count >= mailbox_cap,
                 "atHourlyCap": hour_count >= phase.hourly_per_mailbox,
-                "passwordSet": bool(os.environ.get(box.password_env, "").strip()),
+                "connected": client.is_connected(box.email),
             }
         )
     return {
@@ -242,12 +260,39 @@ def today_payload(daily_cap: int | None = None, campaign: str = "india") -> dict
         "replyTo": settings.reply_to or REPLY_TO,
         "sheetId": settings.spreadsheet_id,
         "sheetLabel": _sheet_label(settings),
+        "canEdit": repo.can_edit(),
         "campaign": settings.campaign,
         "campaignStart": settings.campaign_start.isoformat(),
         "phase": phase.name,
         "rampDailyCap": phase.daily_per_mailbox,
         "mailboxes": mailboxes,
         "eligibleSendCount": eligible,
+        "scheduleReady": client.date_order in DATE_FORMATS and any(row["connected"] for row in mailboxes),
+        "timingChecked": client.date_order in DATE_FORMATS,
+        "replyInboxConnected": client.is_connected(settings.reply_to),
+        "scheduled": [
+            {
+                "leadId": record.lead_id,
+                "touch": record.touch,
+                "mailbox": record.mailbox,
+                "toEmail": record.to_email,
+                "at": record.scheduled_for,
+            }
+            for record in sorted(state.records, key=lambda item: item.scheduled_for)
+            if record.scheduled_for and not record.smtp_ok
+        ],
+        "regions": [
+            {
+                "key": region.key,
+                "label": region.label,
+                "domain": region.domain,
+                "inWindow": region.window.is_open(now),
+                "nextSlot": _slot_text(region.window.next_open(now), zone),
+                "eligibleSendCount": by_region.get(region.key, 0),
+            }
+            for region in settings.regions
+        ],
+        "sendJob": dict(_SEND_JOB),
         "plan": plan_rows,
         "skips": skips,
         "missingHeaders": missing,
@@ -277,11 +322,9 @@ def leads_payload(sheet: str, campaign: str = "india") -> dict:
 def dedupe_payload(*, company: str, email: str, website: str, campaign: str = "india") -> dict:
     settings = load_settings(campaign=campaign)
     repo = GoogleSheetRepository(settings)
-    test = repo.load()
-    sources = [("test", test)]
+    sources = [("live" if settings.campaign == "india" else "test", repo.load())]
     if settings.campaign == "india":
-        live_id = settings.prior_spreadsheet_ids[0] if settings.prior_spreadsheet_ids else LIVE_SHEET_ID
-        sources.append(("live", repo.load_spreadsheet(live_id)))
+        sources.append(("test", repo.load_spreadsheet(_sheet_id(settings, "test"))))
     matches = []
     for source, data in sources:
         seen = seen_from_leads(data.leads)
@@ -319,13 +362,14 @@ def run_verify(body: dict) -> dict:
         targets if wanted else data.leads,
         disposable=load_disposable_domains(settings.root / "config" / "disposable_domains.txt"),
         resolver=default_resolver(),
+        business_only=bool(settings.regions),
+        save=repo.save_all,
     )
     updated = 0
     for lead in data.leads:
-        if lead.dirty:
-            repo.save(lead)
+        if lead.text("notes") != before[lead.lead_id]:
             updated += 1
-        elif wanted and lead.lead_id in wanted and lead.text("notes") == before.get(lead.lead_id):
+        elif wanted and lead.lead_id in wanted:
             skipped += 1
     notes.append(
         f"Checked {len(summary.checked)}. Valid {len(summary.valid)}. "
@@ -345,16 +389,14 @@ def run_assemble(body: dict) -> dict:
         blocked = [
             lead.lead_id
             for lead in leads
-            if lead.status_key.startswith(("sent", "replied", "closed"))
+            if lead.status_key.startswith(("scheduled", "sent", "replied", "closed"))
         ]
         if blocked:
-            raise ConfigError("Force rewrite is disabled on sent, replied, or closed rows: " + ", ".join(blocked))
-    summary = assemble_leads(leads, force=force, signature_site=settings.signature_site)
-    updated = 0
-    for lead in data.leads:
-        if lead.dirty:
-            repo.save(lead)
-            updated += 1
+            raise ConfigError("Force rewrite is disabled on scheduled, sent, replied, or closed rows: " + ", ".join(blocked))
+    summary = assemble_leads(
+        leads, force=force, signature_site=settings.signature_site, playbook=settings.playbook
+    )
+    updated = repo.save_all(data.leads)
     notes = [f"Assembled {len(summary.assembled)}.", f"Already had copy: {len(summary.already)}."]
     notes.extend(f"{lead_id}: {reason}" for lead_id, reason in summary.rejected)
     notes.extend(f"{lead_id}: {reason}" for lead_id, reason in summary.waiting)
@@ -376,13 +418,19 @@ def run_find(body: dict) -> dict:
     trigger = str(body.get("trigger") or "").strip()
     handoff = str(body.get("handoff") or "").strip()
     topic = str(body.get("topic") or "").strip()
-    industry = str(body.get("industry") or "Manufacturers").strip()
+    industry = str(body.get("industry") or ("" if settings.regions else "Manufacturers")).strip()
+    region = next((item for item in settings.regions if item.key == str(body.get("region") or "").casefold()), None)
+    if settings.regions and region is None:
+        raise ConfigError("Choose a region: " + ", ".join(item.label for item in settings.regions) + ".")
     notes = str(body.get("notes") or "").strip()
     source_tier = str(body.get("sourceTier") or "")
     override = bool(body.get("overrideDirectory"))
     if source_tier == "directory_flagged" and not override:
         raise ConfigError("Directory-only emails are flagged and not written unless you override.")
-    qa = check_research(company=company, first_name=first_name, trigger=trigger, handoff=handoff, topic=topic)
+    if region is not None:
+        qa = check_international_research(company=company, first_name=first_name, industry=industry, service=trigger)
+    else:
+        qa = check_research(company=company, first_name=first_name, trigger=trigger, handoff=handoff, topic=topic)
     if not qa.ok:
         raise ConfigError(qa.summary)
     if "@" not in email:
@@ -399,6 +447,15 @@ def run_find(body: dict) -> dict:
     lead_id = next_lead_id(data.leads)
     today = today_in(ZoneInfo(settings.timezone)).isoformat()
     note = notes or f"Researched {today}; {website}; {source_tier or 'manual intake'}"
+    if region is not None:
+        checked = check_email(
+            email,
+            disposable=load_disposable_domains(settings.root / "config" / "disposable_domains.txt"),
+            business_only=True,
+        )
+        if not checked.ok:
+            raise ConfigError(f"{email} was not queued. The mailbox is not confirmed: {checked.detail}")
+        note = f"{note}; {region_note(region)}; {valid_note(checked)}"
     row = [
         lead_id,
         "Done",
@@ -433,8 +490,8 @@ def run_review(body: dict) -> dict:
     lead = next((item for item in data.leads if item.lead_id == lead_id), None)
     if lead is None:
         raise ConfigError(f"{lead_id} was not found.")
-    if lead.status_key.startswith(("sent", "replied", "closed")):
-        raise ConfigError("Sent, replied, or closed rows cannot be marked Needs Review from the UI.")
+    if lead.status_key.startswith(("scheduled", "sent", "replied", "closed")):
+        raise ConfigError("Scheduled, sent, replied, or closed rows cannot be marked Needs Review from the UI.")
     lead.set_field("outreach_status", NEEDS_REVIEW)
     if reason:
         notes = lead.text("notes")
@@ -445,7 +502,8 @@ def run_review(body: dict) -> dict:
 
 def run_status(body: dict) -> dict:
     settings = load_settings(campaign=_campaign(body.get("campaign")))
-    sheet = str(body.get("sheet") or "test").strip().lower()
+    default = "live" if settings.campaign == "india" else "test"
+    sheet = str(body.get("sheet") or default).strip().lower()
     if sheet not in {"test", "live"}:
         raise ConfigError("Sheet must be test or live.")
     if settings.campaign == "international" and sheet == "live":
@@ -492,14 +550,14 @@ def run_delete(body: dict) -> dict:
     lead_ids = _id_set(body)
     if not lead_ids:
         raise ConfigError("Select at least one lead to delete.")
-    _settings, repo, data = _writable(body)
+    settings, repo, data = _writable(body)
     _require_headers(data)
     matched = [lead for lead in data.leads if lead.lead_id in lead_ids]
     missing = sorted(lead_ids - {lead.lead_id for lead in matched})
     if not matched:
-        raise ConfigError("None of the selected leads were found on the test sheet.")
+        raise ConfigError("None of the selected leads were found on the sheet.")
     repo.delete_rows([lead.row_number for lead in matched], data.header_row or 1)
-    notes = [f"Deleted {len(matched)} lead{'s' if len(matched) != 1 else ''} from the test sheet."]
+    notes = [f"Deleted {len(matched)} lead{'s' if len(matched) != 1 else ''} from {_sheet_label(settings)}."]
     if missing:
         notes.append("Not found: " + ", ".join(missing))
     return {
@@ -510,66 +568,72 @@ def run_delete(body: dict) -> dict:
     }
 
 
-def run_send(body: dict) -> dict:
-    dry_run = body.get("dry_run", True)
-    if dry_run is not False:
-        dry_run = True
+def run_schedule_job(body: dict) -> dict:
     settings, repo, data = _writable(body)
     _require_headers(data)
+    if body.get("confirm") is not True or str(body.get("phrase") or "") != "SCHEDULE":
+        raise ConfigError("Scheduling requires confirm and the typed phrase SCHEDULE.")
     zone = ZoneInfo(settings.timezone)
     now = datetime.now(zone)
-    phase = settings.phase_for(now.date())
+    client = zoho_client(settings)
+    require_ready(settings, client)
+    repo.require_edit()
     state = SendState.load(settings.send_state_path)
-    plan = plan_sends(
-        data.leads,
-        today=now.date(),
-        mailboxes=[box.email for box in settings.mailboxes],
-        sent_today=sent_today_by_mailbox(data.leads, state, now.date().isoformat()),
-        phase=phase,
-        reply_to=settings.reply_to,
-        mailbox_daily_cap=_daily_cap(body.get("dailyCap")),
-    )
-    preview = [
-        {"leadId": job.lead_id, "touch": job.touch, "mailbox": job.mailbox, "toEmail": job.to_email}
-        for job in plan.sends
-    ]
-    skipped = [{"leadId": skip.lead_id, "reason": skip.reason} for skip in plan.skips]
-    if dry_run:
-        return {
-            "dryRun": True,
-            "claimedCount": 0,
-            "eligibleCount": len(plan.sends),
-            "skippedDuplicates": skipped,
-            "plan": preview,
-            "errors": [],
-        }
-    if body.get("confirm") is not True or str(body.get("phrase") or "") != "SEND":
-        raise ConfigError("Live send requires confirm and the typed phrase SEND.")
-    if not in_send_window(now, settings.business_hours.start, settings.business_hours.end):
-        raise ConfigError("Outside the send window. Nothing was sent.")
-    from outreach.mailer import SmtpMailer
-    from outreach.worker import run_sends
+    daily_cap = _daily_cap(body.get("dailyCap"))
 
-    summary = run_sends(
+    def work() -> None:
+        try:
+            synced = sync_scheduled(data.leads, repo=repo, settings=settings, state=state, client=client, now=now)
+            plan, starts = plan_next(data.leads, settings, state, now, client=client, daily_cap=daily_cap)
+            summary = run_schedule(
+                data.leads,
+                plan,
+                starts,
+                repo=repo,
+                settings=settings,
+                state=state,
+                client=client,
+                now_fn=lambda: datetime.now(zone),
+                sleep=time.sleep,
+            )
+            errors = [summary.stopped] if summary.stopped else []
+            errors += [f"{lead_id}: {detail}" for lead_id, detail in synced.failed + summary.failed]
+            notes = [f"{lead_id}: {reason}" for lead_id, reason in summary.skipped]
+            if summary.late:
+                notes.append(f"{len(summary.late)} did not fit in the window. Schedule again for the next one.")
+            _SEND_JOB.update(scheduled=len(summary.scheduled), errors=errors, notes=notes)
+        except Exception as exc:
+            _SEND_JOB.update(errors=[f"Scheduling stopped: {exc}"])
+        finally:
+            _SEND_JOB.update(running=False, finishedAt=datetime.now(zone).isoformat(timespec="seconds"))
+
+    _SEND_JOB.update(
+        running=True,
+        campaign=settings.campaign,
+        startedAt=now.isoformat(timespec="seconds"),
+        finishedAt="",
+        scheduled=0,
+        errors=[],
+        notes=[],
+    )
+    threading.Thread(target=work, name="outreach-schedule", daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+def run_sync(body: dict) -> dict:
+    settings, repo, data = _writable(body)
+    _require_headers(data)
+    repo.require_edit()
+    summary = sync_scheduled(
         data.leads,
-        plan,
         repo=repo,
         settings=settings,
-        state=state,
-        mailer=SmtpMailer(settings),
-        confirm=True,
-        now_fn=lambda: datetime.now(zone),
-        sleep=__import__("time").sleep,
+        state=SendState.load(settings.send_state_path),
+        client=zoho_client(settings),
+        now=datetime.now(ZoneInfo(settings.timezone)),
     )
-    return {
-        "dryRun": False,
-        "claimedCount": len(summary.sent),
-        "eligibleCount": len(plan.sends),
-        "skippedDuplicates": skipped,
-        "plan": preview,
-        "errors": [f"{lead_id}: {detail}" for lead_id, detail in summary.failed],
-        "unconfirmed": list(summary.unconfirmed),
-    }
+    changed = len(summary.sent) + len(summary.cancelled) + len(summary.missing)
+    return {"ok": not summary.failed, "updatedCount": changed, "skippedCount": 0, "notes": summary.notes()}
 
 
 def _writable(body: dict | None = None):
@@ -623,10 +687,8 @@ def _campaign(raw) -> str:
 def _sheet_id(settings, sheet: str) -> str:
     if settings.campaign == "international":
         return settings.spreadsheet_id
-    if sheet == "live":
-        if settings.prior_spreadsheet_ids:
-            return settings.prior_spreadsheet_ids[0]
-        return LIVE_SHEET_ID
+    if sheet == "test":
+        return settings.prior_spreadsheet_ids[0] if settings.prior_spreadsheet_ids else TEST_SHEET_ID
     return settings.spreadsheet_id
 
 
@@ -657,19 +719,12 @@ def _sent_this_hour(state: SendState, now: datetime) -> dict[str, int]:
 
 
 def _next_slot(now: datetime, settings) -> str:
-    start = settings.business_hours.start
-    end = settings.business_hours.end
-    candidate = now
-    for _ in range(8):
-        if candidate.weekday() < 5:
-            open_at = candidate.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
-            close_at = candidate.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
-            if candidate < open_at:
-                return open_at.isoformat(timespec="minutes")
-            if candidate < close_at and candidate.date() == now.date() and in_send_window(now, start, end):
-                return now.isoformat(timespec="minutes")
-        candidate = (candidate + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return ""
+    opens = [slot for slot in (item.next_open(now) for item in settings.windows()) if slot is not None]
+    return _slot_text(min(opens) if opens else None, ZoneInfo(settings.timezone))
+
+
+def _slot_text(slot: datetime | None, zone: ZoneInfo) -> str:
+    return slot.astimezone(zone).isoformat(timespec="minutes") if slot is not None else ""
 
 
 def _match_reason(seen, company: str, email: str, website: str) -> str:

@@ -1,6 +1,6 @@
 import { proxy } from "../../_proxy";
 
-const ALLOWED = new Set(["verify", "assemble", "find", "review"]);
+const ALLOWED = new Set(["verify", "assemble", "find", "review", "sync"]);
 
 export async function POST(request: Request, context: { params: Promise<{ job: string }> }) {
   const { job } = await context.params;

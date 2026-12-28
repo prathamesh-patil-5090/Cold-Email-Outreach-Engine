@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,7 +23,9 @@ from outreach.columns import DAY0_STATUSES, INVALID_MARK, MAILBOX_MARK, REVIEW_M
 from outreach.models import Lead
 
 VERIFY_URL = "http://129.121.94.173:8091/v1/verify"
-VERIFY_BATCH = 20
+# Some mail servers take 15 to 20 seconds to answer, so each address is its own request.
+VERIFY_WORKERS = 4
+SAVE_EVERY_SECONDS = 5
 
 GENERIC_LOCALS = {
     "accounts",
@@ -47,6 +52,13 @@ OWN_DOMAINS = {
     "pratzintl.is-a.dev",
     "pratzconnect.is-a.dev",
 }
+
+# gmail.com, yahoo.co.uk and the like. mail.acme.com is a company domain.
+FREE_MAIL_RE = re.compile(
+    r"(?:aol|gmail|gmx|googlemail|hotmail|icloud|live|mail|msn|outlook|proton|protonmail|rediffmail|yahoo|ymail)"
+    r"\.(?:com|net|me|[a-z]{2}|com?\.[a-z]{2})"
+)
+
 
 @dataclass(frozen=True)
 class VerificationResult:
@@ -106,7 +118,7 @@ def needs_verification(lead: Lead) -> bool:
     return True
 
 
-def local_reject(email: str, disposable: set[str]) -> VerificationResult | None:
+def local_reject(email: str, disposable: set[str], business_only: bool = False) -> VerificationResult | None:
     address = clean_email(email)
     if "@" not in address:
         return VerificationResult(False, address, "not an email address", retryable=False)
@@ -115,6 +127,8 @@ def local_reject(email: str, disposable: set[str]) -> VerificationResult | None:
         return VerificationResult(False, address, "address is on an outreach domain", retryable=False)
     if domain in disposable:
         return VerificationResult(False, address, f"disposable domain {domain}", retryable=False)
+    if business_only and FREE_MAIL_RE.fullmatch(domain):
+        return VerificationResult(False, address, f"free mailbox on {domain}, not a company domain", retryable=False)
     return None
 
 
@@ -124,14 +138,19 @@ def check_email(
     disposable: set[str],
     resolver=None,
     verifier=None,
+    business_only: bool = False,
 ) -> VerificationResult:
-    rejected = local_reject(email, disposable)
+    rejected = local_reject(email, disposable, business_only)
     if rejected:
         return rejected
     found = (verifier or verify_mailboxes)([clean_email(email)])
     return found.get(clean_email(email).casefold()) or VerificationResult(
         False, clean_email(email), "verify API returned no result", retryable=True
     )
+
+
+def valid_note(result: VerificationResult) -> str:
+    return f"{VALID_MARK} ({MAILBOX_MARK}; {result.detail})"
 
 
 def apply_verification(lead: Lead, result: VerificationResult) -> None:
@@ -142,7 +161,7 @@ def apply_verification(lead: Lead, result: VerificationResult) -> None:
             lead.set_field("email", result.normalized)
         lead.set_field(
             "notes",
-            _append(lead.text("notes"), f"{VALID_MARK} ({MAILBOX_MARK}; {result.detail})"),
+            _append(lead.text("notes"), valid_note(result)),
         )
         if lead.status_key == "needs review" and "Copy QA: FAIL" not in lead.text("notes"):
             lead.set_field("outreach_status", "Queued")
@@ -163,7 +182,10 @@ def verify_leads(
     disposable: set[str],
     resolver=None,
     verifier=None,
+    business_only: bool = False,
+    save=None,
 ) -> VerifySummary:
+    """save(leads) runs every few seconds, so finished checks survive a later failure."""
     summary = VerifySummary(checked=[], valid=[], invalid=[], review=[], retryable=[], waiting=0)
     pending: list[Lead] = []
     for lead in leads:
@@ -173,7 +195,7 @@ def verify_leads(
             ):
                 summary.waiting += 1
             continue
-        rejected = local_reject(lead.text("email"), disposable)
+        rejected = local_reject(lead.text("email"), disposable, business_only)
         summary.checked.append(lead.lead_id)
         if rejected:
             apply_verification(lead, rejected)
@@ -182,17 +204,19 @@ def verify_leads(
         pending.append(lead)
 
     lookup = verifier or verify_mailboxes
-    for start in range(0, len(pending), VERIFY_BATCH):
-        batch = pending[start : start + VERIFY_BATCH]
-        try:
-            found = lookup([clean_email(lead.text("email")) for lead in batch])
-        except Exception as exc:
-            for lead in batch:
-                summary.retryable.append((lead.lead_id, str(exc)))
-            continue
-        for lead in batch:
+    saved_at = time.monotonic()
+    with ThreadPoolExecutor(VERIFY_WORKERS) as pool:
+        jobs = {}
+        for lead in pending:
             address = clean_email(lead.text("email"))
-            result = found.get(address.casefold())
+            jobs[pool.submit(lookup, [address])] = (lead, address)
+        for job in as_completed(jobs):
+            lead, address = jobs[job]
+            try:
+                result = job.result().get(address.casefold())
+            except Exception as exc:
+                summary.retryable.append((lead.lead_id, str(exc)))
+                continue
             if result is None:
                 summary.retryable.append((lead.lead_id, "verify API returned no result"))
                 continue
@@ -206,6 +230,11 @@ def verify_leads(
                 summary.review.append(lead.lead_id)
             else:
                 summary.invalid.append(lead.lead_id)
+            if save and time.monotonic() - saved_at >= SAVE_EVERY_SECONDS:
+                save(leads)
+                saved_at = time.monotonic()
+    if save:
+        save(leads)
     return summary
 
 

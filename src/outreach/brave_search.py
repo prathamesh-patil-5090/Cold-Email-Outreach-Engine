@@ -13,6 +13,7 @@ from pathlib import Path
 from outreach.config import ConfigError
 from outreach.discover import (
     QUERIES,
+    REGION_QUERIES,
     EMAIL_RE,
     CapturedPage,
     Prospect,
@@ -59,9 +60,7 @@ def find_prospects(
     except ImportError as exc:
         raise ConfigError("Playwright is not installed. Run: pip install -e '.[zoho]'") from exc
 
-    from outreach.discover import INTERNATIONAL_QUERIES
-
-    wanted = queries or (INTERNATIONAL_QUERIES if region == "international" else QUERIES)
+    wanted = queries or REGION_QUERIES.get(region, QUERIES)
     prospects: list[Prospect] = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable, headless=headless)
