@@ -21,12 +21,24 @@ Day 0 through Day 14 are the same copy as `LEAD-002` onward. Subject is `Questio
 
 ## Setup
 
+On macOS or Linux:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 cp .env.example .env
+```
+
+On Windows PowerShell:
+
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+copy .env.example .env
 ```
 
 ### Google service account (`service-account.json`)
@@ -106,7 +118,7 @@ outreach run             # verify, assemble, check, then print the send plan
 outreach run --confirm   # verify, assemble, check, and send
 ```
 
-`pnpm dev` from the repo root starts both. `outreach ui` starts only the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today opens one Prepare and send dialog: verify mailboxes, write Day 0 through Day 14, then confirm. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
+`pnpm dev` from the repo root starts both. It uses Node, so it runs in PowerShell as well as macOS and Linux. `outreach ui` starts only the JSON bridge on `127.0.0.1:8765`. The Next.js app in `web/` runs on `127.0.0.1:3000` and proxies to that bridge. Today opens one Prepare and send dialog: verify mailboxes, write Day 0 through Day 14, then confirm. Verify and Assemble write the same way as the commands. Live send still needs the typed `SEND` confirm, and it still refuses to run outside the weekday window. Find checks dedupe, then writes A–K and Notes only.
 
 `outreach find` opens Brave, searches Maharashtra, Gujarat, and Bengaluru manufacturers, and drops anyone already on this tracker or the earlier Client Leads sheet. It reads the company's contact, about, team, and brochure pages first. A personal address printed on that site wins. A shared inbox printed under a named person is next. A personal address that shows up only on a directory is noted and not used. The finder never invents a `firstname@domain` address. `--write` appends the rows. Subject and the four emails stay blank.
 
