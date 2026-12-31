@@ -136,8 +136,8 @@ def main() -> int:
     return 0
 
 
-def _sign_in(page, accounts: str, email: str, password: str, pause_seconds: int) -> None:
-    page.goto(f"{accounts}/signin", wait_until="domcontentloaded", timeout=60000)
+def _sign_in(page, accounts: str, email: str, password: str, pause_seconds: int, start: str = "") -> None:
+    page.goto(start or f"{accounts}/signin", wait_until="domcontentloaded", timeout=60000)
     _fill_first(page, ['input[name="LOGIN_ID"]', 'input[id="login_id"]', 'input[type="email"]'], email)
     _click_first(page, ['button#nextbtn', 'button:has-text("Next")', 'input#nextbtn'])
     page.wait_for_timeout(800)
